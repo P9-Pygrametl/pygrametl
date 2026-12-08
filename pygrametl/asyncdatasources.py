@@ -1,10 +1,204 @@
-"""Asynchronous SQL extraction and merge joining for pygrametl.
+"""Asynchronous SQL, CSV, and merge joining sources for pygrametl.
 
 This module uses modern Python async syntax and is imported conditionally
 from pygrametl.datasources to preserve compatibility with Jython.
 """
 
 import asyncio
+from csv import DictReader
+import os
+
+
+def _read_csv_batch(reader, size):
+    """Read at most size rows from a csv.DictReader.
+
+    This function runs in a worker thread, and only the producer thread
+    accesses the reader.
+    """
+    rows = []
+
+    try:
+        for _ in range(size):
+            rows.append(next(reader))
+    except StopIteration:
+        pass
+
+    return rows
+
+
+def _read_csv_all(reader):
+    """Read all remaining rows from a csv.DictReader in a worker thread."""
+    return list(reader)
+
+
+class AsyncCSVSource(object):
+    """Asynchronously iterate the rows of a CSV file as dictionaries.
+
+    CSV parsing is blocking, so it is performed in a worker thread. Batches
+    are fetched ahead of the consumer by a background asyncio task, just as
+    AsyncSQLSource prefetches batches from a database cursor.
+
+    Rows are yielded as dictionaries, like those from CSVSource.
+    """
+
+    def __init__(
+        self,
+        f,
+        fieldnames=None,
+        restkey=None,
+        restval=None,
+        dialect="excel",
+        *args,
+        fetchsize=500,
+        prefetch=2,
+        encoding="utf-8",
+        errors=None,
+        **kwds
+    ):
+        """Arguments:
+
+        - f: A path or a synchronous file-like object/iterable of lines.
+          A path is opened with newline="" as required by the csv module.
+        - fieldnames: Passed on to csv.DictReader.
+        - restkey: Passed on to csv.DictReader.
+        - restval: Passed on to csv.DictReader.
+        - dialect: Passed on to csv.DictReader.
+        - *args: Passed on to csv.DictReader.
+        - fetchsize: Number of rows to parse per batch.
+          If <= 0, all rows are read at once.
+        - prefetch: Maximum number of completed batches buffered
+          ahead of the consumer. Must be a positive integer.
+        - encoding: Encoding used when f is a path.
+        - errors: Error handling used when f is a path.
+        - **kwds: Passed on to csv.DictReader.
+        """
+        if not isinstance(prefetch, int) or isinstance(prefetch, bool) or prefetch < 1:
+            raise ValueError("prefetch must be a positive integer")
+
+        if isinstance(f, (str, bytes, os.PathLike)):
+            self.path = os.fspath(f)
+            self.file = None
+        else:
+            self.path = None
+            self.file = f
+
+        self.fieldnames = fieldnames
+        self.restkey = restkey
+        self.restval = restval
+        self.dialect = dialect
+        self.args = args
+        self.kwds = kwds
+        self.fetchsize = fetchsize
+        self.prefetch = prefetch
+        self.encoding = encoding
+        self.errors = errors
+
+    async def __aiter__(self):
+        if self.path is not None:
+            fileobj = await asyncio.to_thread(
+                open,
+                self.path,
+                "r",
+                newline="",
+                encoding=self.encoding,
+                errors=self.errors,
+            )
+            owns_file = True
+        else:
+            fileobj = self.file
+            owns_file = False
+
+        reader = DictReader(
+            fileobj,
+            self.fieldnames,
+            self.restkey,
+            self.restval,
+            self.dialect,
+            *self.args,
+            **self.kwds
+        )
+
+        producer_task = None
+        inflight = None
+
+        try:
+            if self.fetchsize <= 0:
+                rows = await asyncio.to_thread(_read_csv_all, reader)
+
+                for row in rows:
+                    yield row
+
+                return
+
+            queue = asyncio.Queue(maxsize=self.prefetch)
+            loop = asyncio.get_running_loop()
+
+            async def producer():
+                nonlocal inflight
+
+                try:
+                    while True:
+                        future = loop.run_in_executor(
+                            None, _read_csv_batch, reader, self.fetchsize
+                        )
+                        inflight = future
+
+                        try:
+                            rows = await asyncio.shield(future)
+                        finally:
+                            if future.done():
+                                inflight = None
+
+                        if not rows:
+                            break
+
+                        await queue.put(("data", rows))
+
+                except asyncio.CancelledError:
+                    raise
+                except Exception as error:
+                    await queue.put(("error", error))
+                else:
+                    await queue.put(("done", None))
+                finally:
+                    # Cancelling a to-thread read does not stop the actual
+                    # worker thread. Wait for it before the file is closed.
+                    if inflight is not None:
+                        try:
+                            await asyncio.shield(inflight)
+                        except asyncio.CancelledError:
+                            pass
+                        except Exception:
+                            pass
+
+                        inflight = None
+
+            producer_task = asyncio.create_task(producer())
+
+            while True:
+                message, value = await queue.get()
+
+                if message == "done":
+                    break
+
+                if message == "error":
+                    raise value
+
+                for row in value:
+                    yield row
+
+        finally:
+            if producer_task is not None:
+                if not producer_task.done():
+                    producer_task.cancel()
+
+                try:
+                    await producer_task
+                except asyncio.CancelledError:
+                    pass
+
+            if owns_file:
+                await asyncio.to_thread(fileobj.close)
 
 
 class AsyncSQLSource(object):

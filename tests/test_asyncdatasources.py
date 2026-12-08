@@ -1,4 +1,4 @@
-"""Unit tests for asynchronous SQL and merge joining sources.
+"""Unit tests for asynchronous CSV, SQL, and merge joining sources.
 
 Run from the pygrametl repository with:
     python3 -m unittest discover -s tests -p 'test_asyncdatasources.py' -v
@@ -7,9 +7,18 @@ No external database or third-party packages required. Python 3.10+ only.
 """
 
 import asyncio
+import io
+import os
+import tempfile
+import threading
 import unittest
+from pathlib import Path
 
-from pygrametl.datasources import AsyncMergeJoiningSource, AsyncSQLSource
+from pygrametl.datasources import (
+    AsyncCSVSource,
+    AsyncMergeJoiningSource,
+    AsyncSQLSource,
+)
 
 
 class FakeCursor:
@@ -178,6 +187,133 @@ class AsyncSQLSourceTest(unittest.IsolatedAsyncioTestCase):
                     "SELECT ...",
                     prefetch=value,
                 )
+
+
+class AsyncCSVSourceTest(unittest.IsolatedAsyncioTestCase):
+    async def test_reads_path_with_dialect(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "data.csv"
+            path.write_text("id;name\n1;Alice\n2;Bob\n", encoding="utf-8")
+
+            source = AsyncCSVSource(path, delimiter=";", fetchsize=1)
+
+            self.assertEqual(
+                [row async for row in source],
+                [
+                    {"id": "1", "name": "Alice"},
+                    {"id": "2", "name": "Bob"},
+                ],
+            )
+
+    async def test_accepts_caller_owned_file_and_fieldnames(self):
+        f = io.StringIO("1,a\n2,b\n")
+        source = AsyncCSVSource(f, fieldnames=("id", "value"), fetchsize=1)
+
+        self.assertEqual(
+            [row async for row in source],
+            [{"id": "1", "value": "a"}, {"id": "2", "value": "b"}],
+        )
+        self.assertFalse(f.closed)
+
+    async def test_fetchsize_nonpositive_reads_all(self):
+        for size in (0, -1):
+            with self.subTest(fetchsize=size):
+                source = AsyncCSVSource(
+                    io.StringIO("id,value\n1,a\n2,b\n"), fetchsize=size
+                )
+                self.assertEqual(len([row async for row in source]), 2)
+
+    async def test_empty_source(self):
+        self.assertEqual(
+            [row async for row in AsyncCSVSource(io.StringIO("id,value\n"))], []
+        )
+
+    async def test_reads_ahead_while_consumer_is_paused(self):
+        read_second_batch = threading.Event()
+
+        class Observed:
+            def __init__(self):
+                self.lines = iter(["id,value\n", "1,a\n", "2,b\n"])
+
+            def __iter__(self):
+                return self
+
+            def __next__(self):
+                line = next(self.lines)
+                if line == "2,b\n":
+                    read_second_batch.set()
+                return line
+
+        source = AsyncCSVSource(Observed(), fetchsize=1, prefetch=2)
+        iterator = aiter(source)
+
+        try:
+            first_row = await anext(iterator)
+            self.assertEqual(first_row, {"id": "1", "value": "a"})
+
+            # The consumer is not requesting another row, but the producer
+            # must still read the next batch in the background.
+            await asyncio.wait_for(
+                asyncio.to_thread(read_second_batch.wait), timeout=2
+            )
+        finally:
+            await iterator.aclose()
+
+    async def test_reader_error_propagates(self):
+        class BrokenLines:
+            def __init__(self):
+                self.calls = 0
+
+            def __iter__(self):
+                return self
+
+            def __next__(self):
+                self.calls += 1
+                if self.calls == 1:
+                    return "id,value\n"
+                raise RuntimeError("simulated read failure")
+
+        source = AsyncCSVSource(BrokenLines(), fetchsize=1)
+
+        with self.assertRaisesRegex(RuntimeError, "simulated read failure"):
+            [row async for row in source]
+
+    async def test_early_close_closes_owned_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "data.csv"
+            lines = ["id,value\n"] + ["%d,%d\n" % (i, i) for i in range(50)]
+            path.write_text("".join(lines), encoding="utf-8")
+
+            stream = aiter(AsyncCSVSource(path, fetchsize=2))
+            self.assertEqual((await anext(stream))["id"], "0")
+            await asyncio.wait_for(stream.aclose(), timeout=2)
+
+            # On Windows, removing the file fails while it is still open.
+            os.remove(path)
+
+    def test_prefetch_must_be_positive_integer(self):
+        for value in (0, -1, 2.5, "2", None, True):
+            with self.subTest(prefetch=value), self.assertRaises(ValueError):
+                AsyncCSVSource(io.StringIO(""), prefetch=value)
+
+    async def test_can_be_merge_joined(self):
+        downloadlog = AsyncCSVSource(
+            io.StringIO("localfile,url\n1,a\n2,b\n"), fetchsize=1
+        )
+        testresults = AsyncCSVSource(
+            io.StringIO("localfile,test\n1,x\n2,y\n"), fetchsize=1
+        )
+        joined = AsyncMergeJoiningSource(
+            downloadlog, "localfile", testresults, "localfile"
+        )
+
+        self.assertEqual(
+            [row async for row in joined],
+            [
+                {"localfile": "1", "url": "a", "test": "x"},
+                {"localfile": "2", "url": "b", "test": "y"},
+            ],
+        )
 
 
 class AsyncMergeJoiningSourceTest(unittest.IsolatedAsyncioTestCase):
