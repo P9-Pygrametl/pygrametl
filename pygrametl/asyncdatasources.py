@@ -108,20 +108,22 @@ class AsyncCSVSource(object):
             fileobj = self.file
             owns_file = False
 
-        reader = DictReader(
-            fileobj,
-            self.fieldnames,
-            self.restkey,
-            self.restval,
-            self.dialect,
-            *self.args,
-            **self.kwds
-        )
-
         producer_task = None
         inflight = None
 
         try:
+            # DictReader reads the header in its constructor, so it is created
+            # inside the try block to ensure the file is closed if that fails.
+            reader = DictReader(
+                fileobj,
+                self.fieldnames,
+                self.restkey,
+                self.restval,
+                self.dialect,
+                *self.args,
+                **self.kwds
+            )
+
             if self.fetchsize <= 0:
                 rows = await asyncio.to_thread(_read_csv_all, reader)
 
