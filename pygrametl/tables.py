@@ -77,6 +77,7 @@ __all__ = [
     "BulkFactTable",
     "BulkSlowlyChangingDimension",
     "CachedBulkDimension",
+    "CachedBulkSlowlyChangingDimension",
     "CachedDimension",
     "DecoupledDimension",
     "DecoupledFactTable",
@@ -3241,6 +3242,8 @@ class BulkSlowlyChangingDimension(_BaseBulkloadable, SlowlyChangingDimension):
     :meth:`getbyvals`.
     """
 
+    _require_full_cache = True
+
     def __init__(
         self,
         name,
@@ -3291,10 +3294,17 @@ class BulkSlowlyChangingDimension(_BaseBulkloadable, SlowlyChangingDimension):
             raise ValueError(
                 "BulkSlowlyChangingDimension requires toatt"
             )
-        if cachesize != -1 or not prefill:
+        if self._require_full_cache:
+            if cachesize != -1 or not prefill:
+                raise ValueError(
+                    "BulkSlowlyChangingDimension requires cachesize=-1 and "
+                    "prefill=True so version decisions never read a stale "
+                    "database state"
+                )
+        elif cachesize <= 0 or not prefill:
             raise ValueError(
-                "BulkSlowlyChangingDimension requires cachesize=-1 and "
-                "prefill=True so version decisions never read a stale "
+                "CachedBulkSlowlyChangingDimension requires cachesize > 0 "
+                "and prefill=True so version decisions never read a stale "
                 "database state"
             )
 
@@ -3344,11 +3354,16 @@ class BulkSlowlyChangingDimension(_BaseBulkloadable, SlowlyChangingDimension):
         # Existing current versions that must be closed at endload.
         self._superseded = {}
         # Keys that were present in the database when the load started.
-        self._db_current = set(self.keycache.values())
+        self._db_current = {
+            self.keycache[lookupvalues]
+            for lookupvalues in self.keycache
+        }
         # Closings that need a custom tofinder after the inserts are flushed.
         self._custom_closings = []
         self._custom_tofinder = self.tofinder is not self.fromfinder
         self._ended = False
+        self._cache_size = cachesize
+        self._flush_threshold = None if cachesize < 0 else cachesize
 
     @staticmethod
     def _mapped(name, namemapping):
@@ -3411,6 +3426,56 @@ class BulkSlowlyChangingDimension(_BaseBulkloadable, SlowlyChangingDimension):
             normalized[att] for att in self.all
         )
         self._pending[keyvalue] = normalized
+        self._maybe_flush()
+
+    def _maybe_flush(self):
+        threshold = self._flush_threshold
+        if threshold is None:
+            return
+        if (
+            len(self._pending)
+            + len(self._superseded)
+            + len(self._custom_closings)
+            >= threshold
+        ):
+            self._flush()
+
+    def _flush(self):
+        """Write pending versions and updates without closing the temp file."""
+        for row in self._pending.values():
+            _BaseBulkloadable.insert(self, row)
+        self._pending.clear()
+
+        self._bulkloadnow()
+
+        if self._superseded:
+            parameters = [
+                {self.key: keyvalue, self.toatt: validto}
+                for keyvalue, validto in self._superseded.items()
+            ]
+            self.targetconnection.executemany(
+                self.updatetodatesql,
+                parameters,
+            )
+            self._superseded.clear()
+
+        if self._custom_closings:
+            parameters = []
+            for keyvalue, newrow, namemapping in self._custom_closings:
+                validto = self.tofinder(
+                    self.targetconnection,
+                    newrow,
+                    namemapping,
+                )
+                parameters.append({
+                    self.key: keyvalue,
+                    self.toatt: validto,
+                })
+            self.targetconnection.executemany(
+                self.updatetodatesql,
+                parameters,
+            )
+            self._custom_closings.clear()
 
     def _close_current(
         self,
@@ -3418,6 +3483,7 @@ class BulkSlowlyChangingDimension(_BaseBulkloadable, SlowlyChangingDimension):
         new_validfrom,
         new_row,
         namemapping,
+        old_is_current=True,
     ):
         if currentkey in self._pending:
             previous = self._pending.pop(currentkey)
@@ -3431,15 +3497,17 @@ class BulkSlowlyChangingDimension(_BaseBulkloadable, SlowlyChangingDimension):
                 previous[self.toatt] = new_validfrom
                 _BaseBulkloadable.insert(self, previous)
         else:
-            if self._custom_tofinder:
-                self._custom_closings.append(
-                    (currentkey, dict(new_row), dict(namemapping))
-                )
-            else:
-                self._superseded[currentkey] = new_validfrom
+            if old_is_current:
+                if self._custom_tofinder:
+                    self._custom_closings.append(
+                        (currentkey, dict(new_row), dict(namemapping))
+                    )
+                else:
+                    self._superseded[currentkey] = new_validfrom
             self._db_current.discard(currentkey)
 
-        self.rowcache.pop(currentkey, None)
+        if currentkey in self.rowcache:
+            del self.rowcache[currentkey]
 
     def scdensure(self, row, namemapping={}):
         keyname = self._mapped(self.key, namemapping)
@@ -3479,6 +3547,7 @@ class BulkSlowlyChangingDimension(_BaseBulkloadable, SlowlyChangingDimension):
             row[fromname],
             row,
             namemapping,
+            other[self.toatt] == self.maxto,
         )
         self._cache_current(self._normalize(row, namemapping))
         return row[keyname]
@@ -3487,6 +3556,31 @@ class BulkSlowlyChangingDimension(_BaseBulkloadable, SlowlyChangingDimension):
     def awaitingrows(self):
         """Rows waiting to be loaded, including pending current versions."""
         return super().awaitingrows + len(self._pending)
+
+    def lookup(self, row, namemapping={}):
+        """Look up a key, flushing buffered writes before database reads."""
+        keyvalue = self._before_lookup(row, namemapping)
+        if keyvalue is not None:
+            return keyvalue
+
+        if self._cache_size < 0 or len(self.keycache) < self._cache_size:
+            # Everything is cached, so a miss means the member is new.
+            return None
+
+        self._flush()
+        return super().lookup(row, namemapping)
+
+    def getbykey(self, keyvalue):
+        """Return a row, flushing buffered writes before a database read."""
+        if isinstance(keyvalue, dict):
+            keyvalue = keyvalue[self.key]
+
+        row = self._before_getbykey(keyvalue)
+        if row is not None:
+            return row
+
+        self._flush()
+        return super().getbykey(keyvalue)
 
     def endload(self):
         """Flush pending current versions and close superseded versions."""
@@ -3499,41 +3593,8 @@ class BulkSlowlyChangingDimension(_BaseBulkloadable, SlowlyChangingDimension):
         ):
             return
 
-        for row in self._pending.values():
-            _BaseBulkloadable.insert(self, row)
-        self._pending.clear()
-
+        self._flush()
         _BaseBulkloadable.endload(self)
-
-        if self._superseded:
-            parameters = [
-                {self.key: keyvalue, self.toatt: validto}
-                for keyvalue, validto in self._superseded.items()
-            ]
-            self.targetconnection.executemany(
-                self.updatetodatesql,
-                parameters,
-            )
-            self._superseded.clear()
-
-        if self._custom_closings:
-            parameters = []
-            for keyvalue, newrow, namemapping in self._custom_closings:
-                validto = self.tofinder(
-                    self.targetconnection,
-                    newrow,
-                    namemapping,
-                )
-                parameters.append({
-                    self.key: keyvalue,
-                    self.toatt: validto,
-                })
-            self.targetconnection.executemany(
-                self.updatetodatesql,
-                parameters,
-            )
-            self._custom_closings.clear()
-
         self._ended = True
 
     def insert(self, row, namemapping={}):
@@ -3565,6 +3626,25 @@ class BulkSlowlyChangingDimension(_BaseBulkloadable, SlowlyChangingDimension):
         raise NotImplementedError(
             "BulkSlowlyChangingDimension does not support lookuprowasof"
         )
+
+
+class CachedBulkSlowlyChangingDimension(BulkSlowlyChangingDimension):
+    """A bulk SCD with a bounded cache of current dimension versions.
+
+    The class has the same semantics as :class:`.BulkSlowlyChangingDimension`
+    but does not require the current version of every member to fit in memory.
+    It requires ``prefill=True`` and ``cachesize > 0``. When the cache is full,
+    a lookup miss flushes all buffered versions and updates before the database
+    is read. Memory is therefore bounded by the cache size and the bulk buffer,
+    at the cost of additional flushes when the working set does not fit in the
+    cache.
+
+    The same limitations as :class:`.BulkSlowlyChangingDimension` apply:
+    ``type1atts``, :meth:`update`, :meth:`closecurrent`,
+    :meth:`lookupasof`, and :meth:`getbyvals` are not supported.
+    """
+
+    _require_full_cache = False
 
 
 class SubprocessFactTable(object):

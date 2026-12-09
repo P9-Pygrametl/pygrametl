@@ -546,6 +546,38 @@ than once.
     # Write the remaining current versions before committing
     pageDimension.endload()
 
+CachedBulkSlowlyChangingDimension
+---------------------------------
+:class:`.CachedBulkSlowlyChangingDimension` is the bounded-cache variant of
+:class:`.BulkSlowlyChangingDimension`. It uses a finite cache of current
+versions and flushes buffered versions and updates before a database read when
+the cache is full. This bounds memory, but a lookup miss can trigger a flush,
+so performance depends on the access pattern and the cache size.
+
+It requires ``prefill=True`` and a positive ``cachesize`` and has the same
+bulk loader interface and limitations as
+:class:`.BulkSlowlyChangingDimension`.
+
+.. code-block:: python
+
+    pageDimension = CachedBulkSlowlyChangingDimension(
+	name='page',
+	key='pageid',
+	attributes=['url', 'size', 'validfrom', 'validto', 'version'],
+	lookupatts=['url'],
+	versionatt='version',
+	fromatt='validfrom',
+	toatt='validto',
+	srcdateatt='lastmoddate',
+	cachesize=10000,
+	prefill=True,
+	bulkloader=bulkloader)
+
+    for row in rows:
+	row['pageid'] = pageDimension.scdensure(row)
+
+    pageDimension.endload()
+
 SnowflakedDimension
 -------------------
 :class:`.SnowflakedDimension` represents a snowflaked dimension as a single

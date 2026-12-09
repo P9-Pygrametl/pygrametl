@@ -7,6 +7,7 @@ import pygrametl
 import pygrametl.drawntabletesting as dtt
 from pygrametl.tables import (
     BulkSlowlyChangingDimension,
+    CachedBulkSlowlyChangingDimension,
     SlowlyChangingDimension,
 )
 from tests import utilities
@@ -30,6 +31,19 @@ def input_rows():
         {"name": "Dan", "age": 45, "city": "Dublin", "from": "2010-01-02"},
         {"name": "Dan", "age": 46, "city": "Dublin", "from": "2010-05-01"},
     ]
+
+
+def many_rows():
+    rows = []
+    for index in range(8):
+        for month in range(1, 4):
+            rows.append({
+                "name": f"Member{index}",
+                "age": 20 + month,
+                "city": f"City{index}",
+                "from": f"2010-{month:02d}-01",
+            })
+    return rows
 
 
 class BulkSlowlyChangingDimensionTest(unittest.TestCase):
@@ -101,6 +115,25 @@ class BulkSlowlyChangingDimensionTest(unittest.TestCase):
         args.update(overrides)
         return BulkSlowlyChangingDimension(**args)
 
+    def cached(self, **overrides):
+        args = {
+            "name": self.initial.name,
+            "key": self.initial.key(),
+            "attributes": self.initial.attributes,
+            "lookupatts": ["name"],
+            "versionatt": "version",
+            "fromatt": "fromdate",
+            "toatt": "todate",
+            "srcdateatt": "from",
+            "cachesize": 2,
+            "prefill": True,
+            "bulkloader": self.loader,
+            "bulksize": 2,
+            "nullsubst": "\\N",
+        }
+        args.update(overrides)
+        return CachedBulkSlowlyChangingDimension(**args)
+
     def fetch_rows(self):
         self.connection_wrapper.execute(
             "SELECT id, name, age, city, fromdate, todate, version "
@@ -123,6 +156,17 @@ class BulkSlowlyChangingDimensionTest(unittest.TestCase):
         if empty:
             self.connection_wrapper.execute("DELETE FROM customers")
         dimension = self.bulk(**overrides)
+        for row in copy.deepcopy(rows):
+            dimension.scdensure(row, namemapping or {})
+        dimension.endload()
+        self.connection_wrapper.commit()
+        return self.fetch_rows()
+
+    def run_cached(self, rows, empty=False, namemapping=None, **overrides):
+        self.initial.reset()
+        if empty:
+            self.connection_wrapper.execute("DELETE FROM customers")
+        dimension = self.cached(**overrides)
         for row in copy.deepcopy(rows):
             dimension.scdensure(row, namemapping or {})
         dimension.endload()
@@ -298,3 +342,114 @@ class BulkSlowlyChangingDimensionTest(unittest.TestCase):
             list(self.connection_wrapper.fetchalltuples()),
             [("Ann",), ("Bob",)],
         )
+
+    def test_cached_incremental_matches_scd(self):
+        expected = self.run_scd(input_rows(), cachesize=1)
+        actual = self.run_cached(input_rows(), cachesize=1)
+        self.assertEqual(expected, actual)
+
+    def test_cached_cold_load_matches_scd(self):
+        expected = self.run_scd(input_rows(), empty=True, cachesize=2)
+        actual = self.run_cached(input_rows(), empty=True, cachesize=2)
+        self.assertEqual(expected, actual)
+
+    def test_cached_many_members_match_scd(self):
+        expected = self.run_scd(many_rows(), empty=True, cachesize=2)
+        actual = self.run_cached(many_rows(), empty=True, cachesize=2)
+        self.assertEqual(expected, actual)
+
+    def test_cached_custom_tofinder_matches_scd(self):
+        expected = self.run_scd(
+            input_rows(),
+            cachesize=1,
+            tofinder=self.custom_tofinder,
+        )
+        actual = self.run_cached(
+            input_rows(),
+            cachesize=1,
+            tofinder=self.custom_tofinder,
+        )
+        self.assertEqual(expected, actual)
+
+    def test_cached_lookup_and_getbykey_after_eviction(self):
+        self.initial.reset()
+        self.connection_wrapper.execute("DELETE FROM customers")
+        dimension = self.cached(cachesize=1)
+
+        ann = dimension.scdensure({
+            "name": "Ann",
+            "age": 20,
+            "city": "Aalborg",
+            "from": "2010-01-01",
+        })
+        dimension.scdensure({
+            "name": "Bob",
+            "age": 31,
+            "city": "Boston",
+            "from": "2010-02-01",
+        })
+        dimension.scdensure({
+            "name": "Charlie",
+            "age": 19,
+            "city": "Copenhagen",
+            "from": "2010-03-01",
+        })
+
+        self.assertEqual(dimension.lookup({"name": "Ann"}), ann)
+        self.assertEqual(dimension.getbykey(ann)["city"], "Aalborg")
+
+        dimension.endload()
+        self.connection_wrapper.commit()
+
+    def test_cached_requires_positive_cache_and_prefill(self):
+        with self.assertRaises(ValueError):
+            self.cached(cachesize=-1)
+
+        with self.assertRaises(ValueError):
+            self.cached(cachesize=0)
+
+        with self.assertRaises(ValueError):
+            self.cached(prefill=False)
+
+    def test_cached_pending_stays_within_threshold(self):
+        self.initial.reset()
+        self.connection_wrapper.execute("DELETE FROM customers")
+        dimension = self.cached(cachesize=2)
+
+        for index in range(10):
+            dimension.scdensure({
+                "name": f"Member{index}",
+                "age": 20,
+                "city": f"City{index}",
+                "from": "2010-01-01",
+            })
+            self.assertLess(len(dimension._pending), 2)
+
+        dimension.endload()
+        self.connection_wrapper.commit()
+
+    def test_cached_does_not_reclose_manually_closed_version(self):
+        rows = [{
+            "name": "Zed",
+            "age": 21,
+            "city": "Z",
+            "from": "2010-01-01",
+        }]
+        results = []
+
+        for factory in (self.scd, self.cached):
+            self.initial.reset()
+            self.connection_wrapper.execute(
+                "INSERT INTO customers"
+                "(id, name, age, city, fromdate, todate, version) "
+                "VALUES (99, 'Zed', 20, 'Z', '2000-01-01', "
+                "'2000-02-02', 1)"
+            )
+            dimension = factory(cachesize=1)
+            for row in copy.deepcopy(rows):
+                dimension.scdensure(row)
+            dimension.endload()
+            self.connection_wrapper.commit()
+            results.append(self.fetch_rows())
+
+        self.assertEqual(results[0], results[1])
