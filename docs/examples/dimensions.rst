@@ -519,8 +519,10 @@ Existing versions that are superseded are closed with buffered updates when
 
 The class is intended for cold loads and incremental loads where the current
 version of every member fits in memory. It does not support type 1 attributes,
-:meth:`update`, :meth:`closecurrent`, :meth:`lookupasof`, or
-:meth:`getbyvals`. The ``bulkloader`` has the same interface as for
+:meth:`insert`, :meth:`ensure`, or :meth:`update`. :meth:`lookupasof`,
+:meth:`lookuprowasof`, :meth:`getbyvals`, and :meth:`closecurrent` are
+supported, but they force a flush of buffered writes and are not intended for
+the hot loop. The ``bulkloader`` has the same interface as for
 :class:`.BulkDimension`. Custom ``tofinder`` functions are invoked after the
 buffered versions have been inserted, and :meth:`endload` may be called more
 than once.
@@ -556,7 +558,8 @@ so performance depends on the access pattern and the cache size.
 
 It requires ``prefill=True`` and a positive ``cachesize`` and has the same
 bulk loader interface and limitations as
-:class:`.BulkSlowlyChangingDimension`.
+:class:`.BulkSlowlyChangingDimension`. The same flush-forcing methods have the
+same warning: they temporarily negate the benefit of buffering.
 
 .. code-block:: python
 

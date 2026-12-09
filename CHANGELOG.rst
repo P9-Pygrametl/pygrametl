@@ -7,7 +7,7 @@ Unreleased
   ``BulkSlowlyChangingDimension``, a type 2 slowly changing dimension that
   buffers new versions and loads them with a user-provided bulk loader. It
   requires ``prefill=True`` and an unlimited cache, and does not support type 1
-  attributes, ``update``, ``closecurrent``, or ``lookupasof``.
+  attributes, ``insert``, ``ensure``, or ``update``.
 
   ``CachedBulkSlowlyChangingDimension``, a bounded-cache variant of
   ``BulkSlowlyChangingDimension`` that flushes buffered writes before database
@@ -20,6 +20,11 @@ Unreleased
 **Changed**
   ``BulkSlowlyChangingDimension`` now defers custom ``tofinder`` calls until
   the buffered versions have been inserted and makes ``endload`` idempotent.
+
+  ``BulkSlowlyChangingDimension`` and ``CachedBulkSlowlyChangingDimension`` now
+  support ``lookupasof``, ``lookuprowasof``, ``getbyvals``, and
+  ``closecurrent`` by flushing buffered writes first. ``insert``, ``ensure``,
+  and ``update`` remain unsupported.
 
   Changed the two exceptions that ``createflow()`` can raised from ``ValueError``
   to ``TypeError`` to satisfy the new lints in Ruff 0.16.x (GitHub issue #97)

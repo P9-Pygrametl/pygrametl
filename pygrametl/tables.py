@@ -3238,8 +3238,10 @@ class BulkSlowlyChangingDimension(_BaseBulkloadable, SlowlyChangingDimension):
     rows from the database. Calling :meth:`endload` repeatedly is safe.
 
     The current implementation does not support ``type1atts``,
-    :meth:`update`, :meth:`closecurrent`, :meth:`lookupasof`, or
-    :meth:`getbyvals`.
+    :meth:`insert`, :meth:`ensure`, or :meth:`update`.
+    :meth:`lookupasof`, :meth:`lookuprowasof`, :meth:`getbyvals`, and
+    :meth:`closecurrent` are supported, but they force a flush of buffered
+    writes and are not intended for the hot loop.
     """
 
     _require_full_cache = True
@@ -3602,30 +3604,43 @@ class BulkSlowlyChangingDimension(_BaseBulkloadable, SlowlyChangingDimension):
             "BulkSlowlyChangingDimension writes versions through scdensure"
         )
 
+    def ensure(self, row, namemapping={}):
+        raise NotImplementedError(
+            "BulkSlowlyChangingDimension uses scdensure, not ensure"
+        )
+
     def update(self, row, namemapping={}):
         raise NotImplementedError(
             "BulkSlowlyChangingDimension does not support update"
         )
 
     def getbyvals(self, values, namemapping={}):
-        raise NotImplementedError(
-            "BulkSlowlyChangingDimension does not support getbyvals"
-        )
+        """Return matching rows after flushing buffered versions."""
+        self._flush()
+        return super().getbyvals(values, namemapping)
 
     def closecurrent(self, row, namemapping={}, end=pygrametl.today()):
-        raise NotImplementedError(
-            "BulkSlowlyChangingDimension does not support closecurrent"
+        """Close the current version after flushing buffered versions."""
+        keyvalue = self.lookup(row, namemapping)
+        if keyvalue is None:
+            raise RuntimeError(
+                "Member does not exist and cannot be closed"
+            )
+
+        existing = self.getbykey(keyvalue)
+        if existing[self.toatt] != self.maxto:
+            return
+
+        self._flush()
+        super().update(
+            {self.key: keyvalue, self.toatt: end},
+            namemapping,
         )
 
     def lookupasof(self, row, when, inclusive, namemapping={}):
-        raise NotImplementedError(
-            "BulkSlowlyChangingDimension does not support lookupasof"
-        )
-
-    def lookuprowasof(self, row, when, inclusive, namemapping={}):
-        raise NotImplementedError(
-            "BulkSlowlyChangingDimension does not support lookuprowasof"
-        )
+        """Look up a version valid at a time after flushing buffered versions."""
+        self._flush()
+        return super().lookupasof(row, when, inclusive, namemapping)
 
 
 class CachedBulkSlowlyChangingDimension(BulkSlowlyChangingDimension):
@@ -3640,8 +3655,9 @@ class CachedBulkSlowlyChangingDimension(BulkSlowlyChangingDimension):
     cache.
 
     The same limitations as :class:`.BulkSlowlyChangingDimension` apply:
-    ``type1atts``, :meth:`update`, :meth:`closecurrent`,
-    :meth:`lookupasof`, and :meth:`getbyvals` are not supported.
+    ``type1atts``, :meth:`insert`, :meth:`ensure`, and :meth:`update` are not
+    supported. The flush-forcing methods have the same cost as in
+    :class:`.BulkSlowlyChangingDimension`.
     """
 
     _require_full_cache = False

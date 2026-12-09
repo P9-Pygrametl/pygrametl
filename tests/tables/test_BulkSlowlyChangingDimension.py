@@ -453,3 +453,141 @@ class BulkSlowlyChangingDimensionTest(unittest.TestCase):
             results.append(self.fetch_rows())
 
         self.assertEqual(results[0], results[1])
+
+    def test_lookupasof_flushes_pending_versions(self):
+        rows = [{
+            "name": "Ann",
+            "age": 20,
+            "city": "Odense",
+            "from": "2010-04-01",
+        }]
+        results = []
+
+        for factory in (self.scd, self.bulk):
+            self.initial.reset()
+            dimension = factory()
+            for row in copy.deepcopy(rows):
+                dimension.scdensure(row)
+            key = dimension.lookupasof(
+                {"name": "Ann"},
+                "2010-05-01",
+                (True, True),
+            )
+            results.append((key, dimension.getbykey(key)))
+            dimension.endload()
+            self.connection_wrapper.commit()
+
+        self.assertEqual(results[0], results[1])
+
+    def test_lookuprowasof_flushes_pending_versions(self):
+        rows = [{
+            "name": "Ann",
+            "age": 20,
+            "city": "Odense",
+            "from": "2010-04-01",
+        }]
+        results = []
+
+        for factory in (self.scd, self.bulk):
+            self.initial.reset()
+            dimension = factory()
+            for row in copy.deepcopy(rows):
+                dimension.scdensure(row)
+            results.append(dimension.lookuprowasof(
+                {"name": "Ann"},
+                "2010-05-01",
+                (True, True),
+            ))
+            dimension.endload()
+            self.connection_wrapper.commit()
+
+        self.assertEqual(results[0], results[1])
+
+    def test_getbyvals_flushes_pending_versions(self):
+        rows = [{
+            "name": "Eve",
+            "age": 28,
+            "city": "Ebeltoft",
+            "from": "2010-01-01",
+        }]
+        results = []
+
+        for factory in (self.scd, self.bulk):
+            self.initial.reset()
+            dimension = factory()
+            for row in copy.deepcopy(rows):
+                dimension.scdensure(row)
+            results.append(dimension.getbyvals({"name": "Eve"}))
+            dimension.endload()
+            self.connection_wrapper.commit()
+
+        self.assertEqual(results[0], results[1])
+
+    def test_closecurrent_pending_and_new_version_matches_scd(self):
+        results = []
+
+        for factory in (self.scd, self.bulk):
+            self.initial.reset()
+            dimension = factory()
+            for row in copy.deepcopy(input_rows()):
+                dimension.scdensure(row)
+            dimension.closecurrent({"name": "Ann"}, end="2015-01-01")
+            dimension.scdensure({
+                "name": "Ann",
+                "age": 22,
+                "city": "Copenhagen",
+                "from": "2016-01-01",
+            })
+            dimension.endload()
+            self.connection_wrapper.commit()
+            results.append(self.fetch_rows())
+
+        self.assertEqual(results[0], results[1])
+
+    def test_closecurrent_existing_version_and_twice_matches_scd(self):
+        results = []
+
+        for factory in (self.scd, self.bulk):
+            self.initial.reset()
+            dimension = factory()
+            dimension.closecurrent({"name": "Bob"}, end="2015-01-01")
+            dimension.closecurrent({"name": "Bob"}, end="2015-01-01")
+            dimension.scdensure({
+                "name": "Bob",
+                "age": 33,
+                "city": "Boston",
+                "from": "2016-01-01",
+            })
+            dimension.endload()
+            self.connection_wrapper.commit()
+            results.append(self.fetch_rows())
+
+        self.assertEqual(results[0], results[1])
+
+    def test_closecurrent_with_bounded_cache_matches_scd(self):
+        results = []
+
+        for factory in (
+            lambda: self.scd(cachesize=1),
+            lambda: self.cached(cachesize=1),
+        ):
+            self.initial.reset()
+            dimension = factory()
+            dimension.closecurrent({"name": "Bob"}, end="2015-01-01")
+            dimension.endload()
+            self.connection_wrapper.commit()
+            results.append(self.fetch_rows())
+
+        self.assertEqual(results[0], results[1])
+
+    def test_insert_ensure_update_are_rejected(self):
+        dimension = self.bulk()
+
+        with self.assertRaises(NotImplementedError):
+            dimension.insert({"name": "Ann"})
+
+        with self.assertRaises(NotImplementedError):
+            dimension.ensure({"name": "Ann"})
+
+        with self.assertRaises(NotImplementedError):
+            dimension.update({"id": 1, "city": "Aalborg"})
