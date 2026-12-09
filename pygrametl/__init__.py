@@ -1373,7 +1373,9 @@ class PipelinedConnectionWrapper(ConnectionWrapper):
     @staticmethod
     def _returns_rows(stmt):
         s = stmt.lstrip().upper()
-        return s.startswith(("SELECT", "WITH")) or "RETURNING" in s
+        return "RETURNING" in s or not s.startswith(
+            ("INSERT", "UPDATE", "DELETE", "MERGE", "SET")
+        )
 
     def suspend_pipeline(self):
         """Leave pipeline mode (after syncing); needed before COPY."""
