@@ -11,9 +11,6 @@ import os
 
 def _read_csv_batch(reader, size):
     """Read at most size rows from a csv.DictReader.
-
-    This function runs in a worker thread, and only the producer thread
-    accesses the reader.
     """
     rows = []
 
@@ -35,10 +32,7 @@ class AsyncCSVSource(object):
     """Asynchronously iterate the rows of a CSV file as dictionaries.
 
     CSV parsing is blocking, so it is performed in a worker thread. Batches
-    are fetched ahead of the consumer by a background asyncio task, just as
-    AsyncSQLSource prefetches batches from a database cursor.
-
-    Rows are yielded as dictionaries, like those from CSVSource.
+    are fetched ahead of the consumer by a background asyncio task.
     """
 
     def __init__(
@@ -112,8 +106,6 @@ class AsyncCSVSource(object):
         inflight = None
 
         try:
-            # DictReader reads the header in its constructor, so it is created
-            # inside the try block to ensure the file is closed if that fails.
             reader = DictReader(
                 fileobj,
                 self.fieldnames,
@@ -163,8 +155,6 @@ class AsyncCSVSource(object):
                 else:
                     await queue.put(("done", None))
                 finally:
-                    # Cancelling a to-thread read does not stop the actual
-                    # worker thread. Wait for it before the file is closed.
                     if inflight is not None:
                         try:
                             await asyncio.shield(inflight)
