@@ -1265,6 +1265,71 @@ class SlowlyChangingDimension(Dimension):
         self._after_lookup(row, namemapping, keyvalue)
         return keyvalue
 
+    def _compare_version(self, row, other, namemapping):
+        """Compare a row with the newest version of a member.
+
+        Returns a tuple ``(addnewversion, type1updates)``. ``addnewversion``
+        is True when a new type 2 version is needed. ``type1updates`` holds
+        the type 1 attribute updates found while comparing.
+        """
+        type1updates = {}
+        addnewversion = False
+        srcdateatt = None
+        if self.srcdateatt is not None:
+            srcdateatt = namemapping.get(self.srcdateatt) or self.srcdateatt
+
+        for att in self.all:
+            # Special (non-)handling of versioning and key attributes:
+            if att in (self.key, self.orderingatt, self.versionatt):
+                # Don't compare these - we don't expect them to have
+                # meaningful values in row
+                continue
+            # We may have to compare the "from" and "to" dates
+            elif att == self.toatt:
+                if other[self.toatt] != self.maxto:
+                    # That version was closed manually or by closecurrent
+                    # and we now have to add a new version
+                    addnewversion = True
+            elif att == self.fromatt:
+                if self.srcdateatt is None:  # We don't compare dates then
+                    continue
+                else:
+                    # We have to compare the dates in row[..] and other[..]
+                    # We have to make sure that the dates are of comparable
+                    # types.
+                    rdt = self.srcdateparser(row[srcdateatt])
+                    if rdt == other[self.fromatt]:
+                        continue  # no change in the "from attribute"
+                    elif isinstance(rdt, type(other[self.fromatt])):
+                        # they are not equal but are of the same type, so
+                        # we are dealing with a new date
+                        addnewversion = True
+                    else:
+                        # They have different types (and are thus not
+                        # equal). Try to convert to strings and see if they
+                        # are equal.
+                        modref = self.targetconnection.getunderlyingmodule()
+                        rowdate = modref.Date(rdt.year, rdt.month, rdt.day)
+                        if str(rowdate).strip("'\"") != str(
+                            other[self.fromatt]
+                        ).strip("'\""):
+                            addnewversion = True
+            # Handling of "normal" attributes:
+            else:
+                mapped = namemapping.get(att) or att
+                if row[mapped] != other[att]:
+                    if att in self.type1atts:
+                        type1updates[att] = row[mapped]
+                    else:
+                        addnewversion = True
+            if addnewversion and not self.type1atts:
+                # We don't have to look for possible type 1 updates
+                # and we already know that a type 2 update is needed.
+                break
+            # else: continue
+
+        return addnewversion, type1updates
+
     def scdensure(self, row, namemapping={}):
         """Lookup or insert a version of a slowly changing dimension member.
 
@@ -1290,10 +1355,6 @@ class SlowlyChangingDimension(Dimension):
             toatt = namemapping.get(self.toatt) or self.toatt
         else:
             toatt = None
-        if self.srcdateatt:
-            srcdateatt = namemapping.get(self.srcdateatt) or self.srcdateatt
-        else:
-            srcdateatt = None
 
         # Get the newest version and compare to that
         keyval = self.lookup(row, namemapping)
@@ -1321,58 +1382,10 @@ class SlowlyChangingDimension(Dimension):
         else:
             # There is an existing version. Check if the attributes are
             # identical
-            type1updates = {}  # for type 1
-            addnewversion = False  # for type 2
             other = self.getbykey(keyval)  # the full existing version
-            for att in self.all:
-                # Special (non-)handling of versioning and key attributes:
-                if att in (self.key, self.orderingatt, self.versionatt):
-                    # Don't compare these - we don't expect them to have
-                    # meaningful values in row
-                    continue
-                # We may have to compare the "from" and "to" dates
-                elif att == self.toatt:
-                    if other[self.toatt] != self.maxto:
-                        # That version was closed manually or by closecurrent
-                        # and we now have to add a new version
-                        addnewversion = True
-                elif att == self.fromatt:
-                    if self.srcdateatt is None:  # We don't compare dates then
-                        continue
-                    else:
-                        # We have to compare the dates in row[..] and other[..]
-                        # We have to make sure that the dates are of comparable
-                        # types.
-                        rdt = self.srcdateparser(row[srcdateatt])
-                        if rdt == other[self.fromatt]:
-                            continue  # no change in the "from attribute"
-                        elif isinstance(rdt, type(other[self.fromatt])):
-                            # they are not equal but are of the same type, so
-                            # we are dealing with a new date
-                            addnewversion = True
-                        else:
-                            # They have different types (and are thus not
-                            # equal). Try to convert to strings and see if they
-                            # are equal.
-                            modref = self.targetconnection.getunderlyingmodule()
-                            rowdate = modref.Date(rdt.year, rdt.month, rdt.day)
-                            if str(rowdate).strip("'\"") != str(
-                                other[self.fromatt]
-                            ).strip("'\""):
-                                addnewversion = True
-                # Handling of "normal" attributes:
-                else:
-                    mapped = namemapping.get(att) or att
-                    if row[mapped] != other[att]:
-                        if att in self.type1atts:
-                            type1updates[att] = row[mapped]
-                        else:
-                            addnewversion = True
-                if addnewversion and not self.type1atts:
-                    # We don't have to look for possible type 1 updates
-                    # and we already know that a type 2 update is needed.
-                    break
-                # else: continue
+            addnewversion, type1updates = self._compare_version(
+                row, other, namemapping
+            )
 
             if len(type1updates) > 0:
                 # Some type 1 updates were found
@@ -3219,7 +3232,9 @@ class BulkSlowlyChangingDimension(_BaseBulkloadable, SlowlyChangingDimension):
     The bulk path requires ``prefill=True`` and an unlimited cache
     (``cachesize=-1``) so that version decisions never need a database read
     while writes are buffered. It supports cold loads and incremental loads
-    into an existing dimension.
+    into an existing dimension. Custom ``tofinder`` functions are called
+    after the buffered versions have been inserted, so they can read the new
+    rows from the database. Calling :meth:`endload` repeatedly is safe.
 
     The current implementation does not support ``type1atts``,
     :meth:`update`, :meth:`closecurrent`, :meth:`lookupasof`, or
@@ -3330,6 +3345,10 @@ class BulkSlowlyChangingDimension(_BaseBulkloadable, SlowlyChangingDimension):
         self._superseded = {}
         # Keys that were present in the database when the load started.
         self._db_current = set(self.keycache.values())
+        # Closings that need a custom tofinder after the inserts are flushed.
+        self._custom_closings = []
+        self._custom_tofinder = self.tofinder is not self.fromfinder
+        self._ended = False
 
     @staticmethod
     def _mapped(name, namemapping):
@@ -3341,12 +3360,20 @@ class BulkSlowlyChangingDimension(_BaseBulkloadable, SlowlyChangingDimension):
             for att in self.all
         }
 
-    def _set_from(self, row, namemapping):
+    def _set_from(self, row, namemapping, force=False):
         if self.fromatt is None:
             return
 
         fromatt = self._mapped(self.fromatt, namemapping)
-        if fromatt in row:
+        if not force and fromatt in row:
+            return
+
+        if force:
+            row[fromatt] = self.fromfinder(
+                self.targetconnection,
+                row,
+                namemapping,
+            )
             return
 
         if self.minfrom is not None:
@@ -3363,45 +3390,16 @@ class BulkSlowlyChangingDimension(_BaseBulkloadable, SlowlyChangingDimension):
 
     def _changed(self, row, other, namemapping):
         """Return True if the row starts a new version of the member."""
-        for att in self.all:
-            if att in (self.key, self.orderingatt, self.versionatt):
-                continue
-            elif att == self.toatt:
-                if other[self.toatt] != self.maxto:
-                    return True
-            elif att == self.fromatt:
-                if self.srcdateatt is None:
-                    continue
-
-                newdate = self.srcdateparser(
-                    row[self._mapped(self.srcdateatt, namemapping)]
-                )
-                olddate = other[self.fromatt]
-
-                if newdate == olddate:
-                    continue
-                if isinstance(newdate, type(olddate)):
-                    return True
-
-                modref = self.targetconnection.getunderlyingmodule()
-                rowdate = modref.Date(
-                    newdate.year,
-                    newdate.month,
-                    newdate.day,
-                )
-                if (
-                    str(rowdate).strip("'\"")
-                    != str(olddate).strip("'\"")
-                ):
-                    return True
-            else:
-                if (
-                    row[self._mapped(att, namemapping)]
-                    != other[att]
-                ):
-                    return True
-
-        return False
+        addnewversion, type1updates = self._compare_version(
+            row,
+            other,
+            namemapping,
+        )
+        if type1updates:
+            raise NotImplementedError(
+                "BulkSlowlyChangingDimension does not support type1atts"
+            )
+        return addnewversion
 
     def _cache_current(self, normalized):
         keyvalue = normalized[self.key]
@@ -3414,13 +3412,31 @@ class BulkSlowlyChangingDimension(_BaseBulkloadable, SlowlyChangingDimension):
         )
         self._pending[keyvalue] = normalized
 
-    def _close_current(self, currentkey, validto):
+    def _close_current(
+        self,
+        currentkey,
+        new_validfrom,
+        new_row,
+        namemapping,
+    ):
         if currentkey in self._pending:
             previous = self._pending.pop(currentkey)
-            previous[self.toatt] = validto
-            _BaseBulkloadable.insert(self, previous)
+            if self._custom_tofinder:
+                previous[self.toatt] = self.maxto
+                _BaseBulkloadable.insert(self, previous)
+                self._custom_closings.append(
+                    (currentkey, dict(new_row), dict(namemapping))
+                )
+            else:
+                previous[self.toatt] = new_validfrom
+                _BaseBulkloadable.insert(self, previous)
         else:
-            self._superseded[currentkey] = validto
+            if self._custom_tofinder:
+                self._custom_closings.append(
+                    (currentkey, dict(new_row), dict(namemapping))
+                )
+            else:
+                self._superseded[currentkey] = new_validfrom
             self._db_current.discard(currentkey)
 
         self.rowcache.pop(currentkey, None)
@@ -3436,8 +3452,10 @@ class BulkSlowlyChangingDimension(_BaseBulkloadable, SlowlyChangingDimension):
         if currentkey is None:
             row[versionname] = 1
             self._set_from(row, namemapping)
-            row[toname] = self.maxto
-            row[keyname] = self.idfinder(row, namemapping)
+            if toname not in row:
+                row[toname] = self.maxto
+            if row.get(keyname) is None:
+                row[keyname] = self.idfinder(row, namemapping)
             self._cache_current(self._normalize(row, namemapping))
             return row[keyname]
 
@@ -3452,13 +3470,15 @@ class BulkSlowlyChangingDimension(_BaseBulkloadable, SlowlyChangingDimension):
 
         row.pop(keyname, None)
         row[versionname] = other[self.versionatt] + 1
-        self._set_from(row, namemapping)
+        self._set_from(row, namemapping, force=True)
         row[toname] = self.maxto
         row[keyname] = self.idfinder(row, namemapping)
 
         self._close_current(
             currentkey,
-            self.tofinder(self.targetconnection, row, namemapping),
+            row[fromname],
+            row,
+            namemapping,
         )
         self._cache_current(self._normalize(row, namemapping))
         return row[keyname]
@@ -3470,8 +3490,16 @@ class BulkSlowlyChangingDimension(_BaseBulkloadable, SlowlyChangingDimension):
 
     def endload(self):
         """Flush pending current versions and close superseded versions."""
+        if (
+            self._ended
+            and not self._pending
+            and not self._superseded
+            and not self._custom_closings
+            and self.awaitingrows == 0
+        ):
+            return
+
         for row in self._pending.values():
-            row[self.toatt] = self.maxto
             _BaseBulkloadable.insert(self, row)
         self._pending.clear()
 
@@ -3487,6 +3515,26 @@ class BulkSlowlyChangingDimension(_BaseBulkloadable, SlowlyChangingDimension):
                 parameters,
             )
             self._superseded.clear()
+
+        if self._custom_closings:
+            parameters = []
+            for keyvalue, newrow, namemapping in self._custom_closings:
+                validto = self.tofinder(
+                    self.targetconnection,
+                    newrow,
+                    namemapping,
+                )
+                parameters.append({
+                    self.key: keyvalue,
+                    self.toatt: validto,
+                })
+            self.targetconnection.executemany(
+                self.updatetodatesql,
+                parameters,
+            )
+            self._custom_closings.clear()
+
+        self._ended = True
 
     def insert(self, row, namemapping={}):
         raise NotImplementedError(

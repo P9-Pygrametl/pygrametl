@@ -108,11 +108,11 @@ class BulkSlowlyChangingDimensionTest(unittest.TestCase):
         )
         return list(self.connection_wrapper.fetchalltuples())
 
-    def run_scd(self, rows, empty=False, namemapping=None):
+    def run_scd(self, rows, empty=False, namemapping=None, **overrides):
         self.initial.reset()
         if empty:
             self.connection_wrapper.execute("DELETE FROM customers")
-        dimension = self.scd()
+        dimension = self.scd(**overrides)
         for row in copy.deepcopy(rows):
             dimension.scdensure(row, namemapping or {})
         self.connection_wrapper.commit()
@@ -149,6 +149,57 @@ class BulkSlowlyChangingDimensionTest(unittest.TestCase):
 
         expected = self.run_scd(rows, namemapping=mapping)
         actual = self.run_bulk(rows, namemapping=mapping)
+        self.assertEqual(expected, actual)
+
+    def custom_tofinder(self, connection, row, namemapping):
+        connection.execute(
+            "SELECT fromdate FROM customers WHERE id = %(id)s",
+            {"id": row["id"]},
+        )
+        return connection.fetchonetuple()[0]
+
+    def test_custom_tofinder_matches_scd(self):
+        expected = self.run_scd(
+            input_rows(),
+            tofinder=self.custom_tofinder,
+        )
+        actual = self.run_bulk(
+            input_rows(),
+            tofinder=self.custom_tofinder,
+        )
+        self.assertEqual(expected, actual)
+
+    def test_new_member_respects_provided_key_and_dates(self):
+        rows = [{
+            "id": 99,
+            "name": "Dan",
+            "age": 45,
+            "city": "Dublin",
+            "fromdate": "2000-01-01",
+            "todate": "2000-02-02",
+            "version": 7,
+            "from": "2010-01-02",
+        }]
+
+        expected = self.run_scd(rows, empty=True)
+        actual = self.run_bulk(rows, empty=True)
+        self.assertEqual(expected, actual)
+        self.assertEqual(
+            actual,
+            [(99, "Dan", 45, "Dublin", "2000-01-01", "2000-02-02", 1)],
+        )
+
+    def test_changed_member_overwrites_provided_fromdate(self):
+        rows = [{
+            "name": "Ann",
+            "age": 20,
+            "city": "Odense",
+            "fromdate": "2000-01-01",
+            "from": "2010-04-01",
+        }]
+
+        expected = self.run_scd(rows)
+        actual = self.run_bulk(rows)
         self.assertEqual(expected, actual)
 
     def test_current_versions_are_not_written_before_endload(self):
@@ -217,3 +268,33 @@ class BulkSlowlyChangingDimensionTest(unittest.TestCase):
 
         self.connection_wrapper.execute("SELECT COUNT(*) FROM customers")
         self.assertEqual(self.connection_wrapper.fetchonetuple()[0], 3)
+
+    def test_endload_is_idempotent(self):
+        self.initial.reset()
+        self.connection_wrapper.execute("DELETE FROM customers")
+        dimension = self.bulk()
+
+        dimension.scdensure({"name": "Ann", "age": 20, "city": "Aalborg", "from": "2010-01-01"})
+        dimension.endload()
+        dimension.endload()
+        self.connection_wrapper.commit()
+
+        self.connection_wrapper.execute("SELECT COUNT(*) FROM customers")
+        self.assertEqual(self.connection_wrapper.fetchonetuple()[0], 1)
+
+    def test_endload_can_flush_rows_added_after_a_previous_endload(self):
+        self.initial.reset()
+        self.connection_wrapper.execute("DELETE FROM customers")
+        dimension = self.bulk()
+
+        dimension.scdensure({"name": "Ann", "age": 20, "city": "Aalborg", "from": "2010-01-01"})
+        dimension.endload()
+        dimension.scdensure({"name": "Bob", "age": 31, "city": "Boston", "from": "2010-02-01"})
+        dimension.endload()
+        self.connection_wrapper.commit()
+
+        self.connection_wrapper.execute("SELECT name FROM customers ORDER BY name")
+        self.assertEqual(
+            list(self.connection_wrapper.fetchalltuples()),
+            [("Ann",), ("Bob",)],
+        )

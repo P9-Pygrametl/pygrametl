@@ -521,7 +521,9 @@ The class is intended for cold loads and incremental loads where the current
 version of every member fits in memory. It does not support type 1 attributes,
 :meth:`update`, :meth:`closecurrent`, :meth:`lookupasof`, or
 :meth:`getbyvals`. The ``bulkloader`` has the same interface as for
-:class:`.BulkDimension`.
+:class:`.BulkDimension`. Custom ``tofinder`` functions are invoked after the
+buffered versions have been inserted, and :meth:`endload` may be called more
+than once.
 
 .. code-block:: python
 

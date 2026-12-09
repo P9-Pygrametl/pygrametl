@@ -14,6 +14,9 @@ Unreleased
   ``SlowlyChangingDimension`` (GitHub issue #98).
 
 **Changed**
+  ``BulkSlowlyChangingDimension`` now defers custom ``tofinder`` calls until
+  the buffered versions have been inserted and makes ``endload`` idempotent.
+
   Changed the two exceptions that ``createflow()`` can raised from ``ValueError``
   to ``TypeError`` to satisfy the new lints in Ruff 0.16.x (GitHub issue #97)
 
