@@ -507,6 +507,43 @@ attribute indicating when this version of the row was deemed obsolete, and an
 incremented version number is added to the new row indicating that this is a
 newer version of an existing row.
 
+BulkSlowlyChangingDimension
+---------------------------
+:class:`.BulkSlowlyChangingDimension` is a type 2 slowly changing dimension
+optimized for high-throughput loading. It keeps the current version of every
+member in memory, buffers new versions, and calls a user-provided
+``bulkloader`` when the buffer is full or when :meth:`endload` is called.
+Existing versions that are superseded are closed with buffered updates when
+:meth:`endload` is called. Because version decisions are made from memory,
+``prefill=True`` and an unlimited cache (``cachesize=-1``) are required.
+
+The class is intended for cold loads and incremental loads where the current
+version of every member fits in memory. It does not support type 1 attributes,
+:meth:`update`, :meth:`closecurrent`, :meth:`lookupasof`, or
+:meth:`getbyvals`. The ``bulkloader`` has the same interface as for
+:class:`.BulkDimension`.
+
+.. code-block:: python
+
+    pageDimension = BulkSlowlyChangingDimension(
+	name='page',
+	key='pageid',
+	attributes=['url', 'size', 'validfrom', 'validto', 'version'],
+	lookupatts=['url'],
+	versionatt='version',
+	fromatt='validfrom',
+	toatt='validto',
+	srcdateatt='lastmoddate',
+	cachesize=-1,
+	prefill=True,
+	bulkloader=bulkloader)
+
+    for row in rows:
+	row['pageid'] = pageDimension.scdensure(row)
+
+    # Write the remaining current versions before committing
+    pageDimension.endload()
+
 SnowflakedDimension
 -------------------
 :class:`.SnowflakedDimension` represents a snowflaked dimension as a single

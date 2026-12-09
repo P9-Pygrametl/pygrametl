@@ -4,6 +4,11 @@ Unreleased
   ``UnpivotingSource`` a new class that adds support for reshaping
   wide rows into long rows. (Thanks to Huu Hung Nguyen)
 
+  ``BulkSlowlyChangingDimension``, a type 2 slowly changing dimension that
+  buffers new versions and loads them with a user-provided bulk loader. It
+  requires ``prefill=True`` and an unlimited cache, and does not support type 1
+  attributes, ``update``, ``closecurrent``, or ``lookupasof``.
+
 **Fixed**
   A ``cachesize`` of 0 could lead to an ``AttributeError`` in
   ``SlowlyChangingDimension`` (GitHub issue #98).

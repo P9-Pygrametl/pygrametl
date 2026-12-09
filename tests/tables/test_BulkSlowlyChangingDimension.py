@@ -1,0 +1,219 @@
+"""Tests for BulkSlowlyChangingDimension."""
+
+import copy
+import unittest
+
+import pygrametl
+import pygrametl.drawntabletesting as dtt
+from pygrametl.tables import (
+    BulkSlowlyChangingDimension,
+    SlowlyChangingDimension,
+)
+from tests import utilities
+
+CUSTOMERS = """
+| id:int (pk) | name:varchar | age:int | city:varchar | fromdate:timestamp | todate:timestamp | version:int |
+| ----------- | ------------ | ------- | ------------ | ------------------ | ---------------- | ----------- |
+| 1           | Ann          | 20      | Aalborg      | 2010-01-01         | 2010-03-03       | 1           |
+| 2           | Bob          | 31      | Boston       | 2010-02-02         | NULL             | 1           |
+| 3           | Ann          | 20      | Aarhus       | 2010-03-03         | NULL             | 2           |
+| 4           | Charlie      | 19      | Copenhagen   | 2011-01-01         | NULL             | 1           |
+"""
+
+
+def input_rows():
+    return [
+        {"name": "Ann", "age": 20, "city": "Aarhus", "from": "2010-03-03"},
+        {"name": "Ann", "age": 20, "city": "Odense", "from": "2010-04-01"},
+        {"name": "Bob", "age": 32, "city": "Boston", "from": "2010-03-03"},
+        {"name": "Charlie", "age": 19, "city": "Copenhagen", "from": "2011-01-01"},
+        {"name": "Dan", "age": 45, "city": "Dublin", "from": "2010-01-02"},
+        {"name": "Dan", "age": 46, "city": "Dublin", "from": "2010-05-01"},
+    ]
+
+
+class BulkSlowlyChangingDimensionTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        utilities.ensure_default_connection_wrapper()
+        cls.initial = dtt.Table("customers", CUSTOMERS)
+
+    def setUp(self):
+        utilities.ensure_default_connection_wrapper()
+        self.connection_wrapper = pygrametl.getdefaulttargetconnection()
+        # Drop bulk dimensions from earlier tests so their endload() cannot
+        # flush pending rows into a table recreated by this test.
+        pygrametl._alltables[:] = [
+            table
+            for table in pygrametl._alltables
+            if not isinstance(table, BulkSlowlyChangingDimension)
+        ]
+        self.initial.reset()
+
+    def tearDown(self):
+        self.connection_wrapper.rollback()
+
+    def loader(self, name, attributes, fieldsep, rowsep, nullval, filehandle):
+        sql = "INSERT INTO {} ({}) VALUES ({})".format(
+            name,
+            ", ".join(attributes),
+            ", ".join(["?"] * len(attributes)),
+        )
+        encoding = utilities.get_os_encoding()
+
+        for line in filehandle:
+            values = line.decode(encoding).rstrip(rowsep).split(fieldsep)
+            values = [None if value == nullval else value for value in values]
+            self.connection_wrapper.execute(sql, values, translate=False)
+
+    def scd(self, **overrides):
+        args = {
+            "name": self.initial.name,
+            "key": self.initial.key(),
+            "attributes": self.initial.attributes,
+            "lookupatts": ["name"],
+            "versionatt": "version",
+            "fromatt": "fromdate",
+            "toatt": "todate",
+            "srcdateatt": "from",
+            "cachesize": -1,
+            "prefill": True,
+        }
+        args.update(overrides)
+        return SlowlyChangingDimension(**args)
+
+    def bulk(self, **overrides):
+        args = {
+            "name": self.initial.name,
+            "key": self.initial.key(),
+            "attributes": self.initial.attributes,
+            "lookupatts": ["name"],
+            "versionatt": "version",
+            "fromatt": "fromdate",
+            "toatt": "todate",
+            "srcdateatt": "from",
+            "cachesize": -1,
+            "prefill": True,
+            "bulkloader": self.loader,
+            "bulksize": 2,
+            "nullsubst": "\\N",
+        }
+        args.update(overrides)
+        return BulkSlowlyChangingDimension(**args)
+
+    def fetch_rows(self):
+        self.connection_wrapper.execute(
+            "SELECT id, name, age, city, fromdate, todate, version "
+            "FROM customers ORDER BY id"
+        )
+        return list(self.connection_wrapper.fetchalltuples())
+
+    def run_scd(self, rows, empty=False, namemapping=None):
+        self.initial.reset()
+        if empty:
+            self.connection_wrapper.execute("DELETE FROM customers")
+        dimension = self.scd()
+        for row in copy.deepcopy(rows):
+            dimension.scdensure(row, namemapping or {})
+        self.connection_wrapper.commit()
+        return self.fetch_rows()
+
+    def run_bulk(self, rows, empty=False, namemapping=None, **overrides):
+        self.initial.reset()
+        if empty:
+            self.connection_wrapper.execute("DELETE FROM customers")
+        dimension = self.bulk(**overrides)
+        for row in copy.deepcopy(rows):
+            dimension.scdensure(row, namemapping or {})
+        dimension.endload()
+        self.connection_wrapper.commit()
+        return self.fetch_rows()
+
+    def test_incremental_matches_scd(self):
+        expected = self.run_scd(input_rows())
+        actual = self.run_bulk(input_rows())
+        self.assertEqual(expected, actual)
+
+    def test_cold_load_matches_scd(self):
+        expected = self.run_scd(input_rows(), empty=True)
+        actual = self.run_bulk(input_rows(), empty=True)
+        self.assertEqual(expected, actual)
+
+    def test_namemapping_matches_scd(self):
+        mapping = {"name": "firstname", "age": "years", "city": "town"}
+        rows = [
+            {"firstname": "Ann", "years": 20, "town": "Odense", "from": "2010-04-01"},
+            {"firstname": "Bob", "years": 32, "town": "Boston", "from": "2010-03-03"},
+            {"firstname": "Dan", "years": 45, "town": "Dublin", "from": "2010-01-02"},
+        ]
+
+        expected = self.run_scd(rows, namemapping=mapping)
+        actual = self.run_bulk(rows, namemapping=mapping)
+        self.assertEqual(expected, actual)
+
+    def test_current_versions_are_not_written_before_endload(self):
+        self.initial.reset()
+        self.connection_wrapper.execute("DELETE FROM customers")
+        dimension = self.bulk(bulksize=10)
+
+        dimension.scdensure({"name": "Ann", "age": 20, "city": "Aalborg", "from": "2010-01-01"})
+        self.assertEqual(dimension.awaitingrows, 1)
+
+        self.connection_wrapper.execute("SELECT COUNT(*) FROM customers")
+        self.assertEqual(self.connection_wrapper.fetchonetuple()[0], 0)
+
+        dimension.endload()
+        self.connection_wrapper.commit()
+
+        self.connection_wrapper.execute("SELECT COUNT(*) FROM customers")
+        self.assertEqual(self.connection_wrapper.fetchonetuple()[0], 1)
+
+    def test_lookup_and_getbykey_see_pending_versions(self):
+        self.initial.reset()
+        self.connection_wrapper.execute("DELETE FROM customers")
+        dimension = self.bulk()
+
+        row = {"name": "Ann", "age": 20, "city": "Aalborg", "from": "2010-01-01"}
+        key = dimension.scdensure(row)
+
+        self.assertEqual(dimension.lookup({"name": "Ann"}), key)
+        stored = dimension.getbykey(key)
+        self.assertEqual(stored["name"], "Ann")
+        self.assertEqual(stored["city"], "Aalborg")
+        self.assertEqual(stored["version"], 1)
+        self.assertIsNone(stored["todate"])
+
+    def test_requires_unlimited_cache_and_prefill(self):
+        with self.assertRaises(ValueError):
+            self.bulk(cachesize=100)
+
+        with self.assertRaises(ValueError):
+            self.bulk(prefill=False)
+
+    def test_type1atts_not_supported(self):
+        with self.assertRaises(NotImplementedError):
+            self.bulk(type1atts=["age"])
+
+    def test_missing_toatt_not_supported(self):
+        with self.assertRaises(ValueError):
+            self.bulk(toatt=None)
+
+    def test_batching_flushes_at_bulksize(self):
+        self.initial.reset()
+        self.connection_wrapper.execute("DELETE FROM customers")
+        dimension = self.bulk(bulksize=2)
+
+        dimension.scdensure({"name": "Ann", "age": 20, "city": "Aalborg", "from": "2010-01-01"})
+        dimension.scdensure({"name": "Ann", "age": 20, "city": "Aarhus", "from": "2010-02-01"})
+        self.connection_wrapper.execute("SELECT COUNT(*) FROM customers")
+        self.assertEqual(self.connection_wrapper.fetchonetuple()[0], 0)
+
+        dimension.scdensure({"name": "Ann", "age": 20, "city": "Odense", "from": "2010-03-01"})
+        self.connection_wrapper.execute("SELECT COUNT(*) FROM customers")
+        self.assertEqual(self.connection_wrapper.fetchonetuple()[0], 2)
+
+        dimension.endload()
+        self.connection_wrapper.commit()
+
+        self.connection_wrapper.execute("SELECT COUNT(*) FROM customers")
+        self.assertEqual(self.connection_wrapper.fetchonetuple()[0], 3)

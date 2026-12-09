@@ -75,6 +75,7 @@ __all__ = [
     "BatchFactTable",
     "BulkDimension",
     "BulkFactTable",
+    "BulkSlowlyChangingDimension",
     "CachedBulkDimension",
     "CachedDimension",
     "DecoupledDimension",
@@ -3203,6 +3204,319 @@ class CachedBulkDimension(_BaseBulkloadable, CachedDimension):
         self.__localcache[searchtuple] = row
         self.__localkeys[keyval] = row
         return keyval
+
+
+class BulkSlowlyChangingDimension(_BaseBulkloadable, SlowlyChangingDimension):
+    """A slowly changing dimension with buffered, bulk-loaded version writes.
+
+    The class is a drop-in replacement for :class:`.SlowlyChangingDimension`
+    for workloads where the current version of every member fits in memory.
+    New versions are kept in memory until they are superseded or
+    :meth:`endload` is called, and are then written through the supplied
+    ``bulkloader``. Existing versions are closed with one buffered
+    ``UPDATE`` per member when :meth:`endload` is called.
+
+    The bulk path requires ``prefill=True`` and an unlimited cache
+    (``cachesize=-1``) so that version decisions never need a database read
+    while writes are buffered. It supports cold loads and incremental loads
+    into an existing dimension.
+
+    The current implementation does not support ``type1atts``,
+    :meth:`update`, :meth:`closecurrent`, :meth:`lookupasof`, or
+    :meth:`getbyvals`.
+    """
+
+    def __init__(
+        self,
+        name,
+        key,
+        attributes,
+        bulkloader,
+        lookupatts=(),
+        orderingatt=None,
+        versionatt=None,
+        fromatt=None,
+        fromfinder=None,
+        toatt=None,
+        tofinder=None,
+        minfrom=None,
+        maxto=None,
+        srcdateatt=None,
+        srcdateparser=pygrametl.ymdparser,
+        type1atts=(),
+        cachesize=-1,
+        prefill=True,
+        idfinder=None,
+        usefetchfirst=False,
+        useorderby=True,
+        fieldsep="\t",
+        rowsep="\n",
+        nullsubst=None,
+        tempdest=None,
+        bulksize=500000,
+        usefilename=False,
+        strconverter=pygrametl.getdbfriendlystr,
+        encoding=None,
+        dependson=(),
+        targetconnection=None,
+    ):
+        if type1atts:
+            raise NotImplementedError(
+                "BulkSlowlyChangingDimension does not support type1atts"
+            )
+        if versionatt is None:
+            raise ValueError(
+                "BulkSlowlyChangingDimension requires versionatt"
+            )
+        if fromatt is None:
+            raise ValueError(
+                "BulkSlowlyChangingDimension requires fromatt"
+            )
+        if toatt is None:
+            raise ValueError(
+                "BulkSlowlyChangingDimension requires toatt"
+            )
+        if cachesize != -1 or not prefill:
+            raise ValueError(
+                "BulkSlowlyChangingDimension requires cachesize=-1 and "
+                "prefill=True so version decisions never read a stale "
+                "database state"
+            )
+
+        _BaseBulkloadable.__init__(
+            self,
+            name=name,
+            atts=[key] + list(attributes),
+            bulkloader=bulkloader,
+            fieldsep=fieldsep,
+            rowsep=rowsep,
+            nullsubst=nullsubst,
+            tempdest=tempdest,
+            bulksize=bulksize,
+            usefilename=usefilename,
+            strconverter=strconverter,
+            encoding=encoding,
+            dependson=dependson,
+        )
+
+        SlowlyChangingDimension.__init__(
+            self,
+            name=name,
+            key=key,
+            attributes=attributes,
+            lookupatts=lookupatts,
+            orderingatt=orderingatt,
+            versionatt=versionatt,
+            fromatt=fromatt,
+            fromfinder=fromfinder,
+            toatt=toatt,
+            tofinder=tofinder,
+            minfrom=minfrom,
+            maxto=maxto,
+            srcdateatt=srcdateatt,
+            srcdateparser=srcdateparser,
+            type1atts=(),
+            cachesize=cachesize,
+            prefill=prefill,
+            idfinder=idfinder,
+            usefetchfirst=usefetchfirst,
+            useorderby=useorderby,
+            targetconnection=targetconnection,
+        )
+
+        # Current versions created during this load that are not yet written.
+        self._pending = {}
+        # Existing current versions that must be closed at endload.
+        self._superseded = {}
+        # Keys that were present in the database when the load started.
+        self._db_current = set(self.keycache.values())
+
+    @staticmethod
+    def _mapped(name, namemapping):
+        return namemapping.get(name) or name
+
+    def _normalize(self, row, namemapping):
+        return {
+            att: row[self._mapped(att, namemapping)]
+            for att in self.all
+        }
+
+    def _set_from(self, row, namemapping):
+        if self.fromatt is None:
+            return
+
+        fromatt = self._mapped(self.fromatt, namemapping)
+        if fromatt in row:
+            return
+
+        if self.minfrom is not None:
+            if self.minfrom == (None,):
+                row[fromatt] = None
+            else:
+                row[fromatt] = self.minfrom
+        else:
+            row[fromatt] = self.fromfinder(
+                self.targetconnection,
+                row,
+                namemapping,
+            )
+
+    def _changed(self, row, other, namemapping):
+        """Return True if the row starts a new version of the member."""
+        for att in self.all:
+            if att in (self.key, self.orderingatt, self.versionatt):
+                continue
+            elif att == self.toatt:
+                if other[self.toatt] != self.maxto:
+                    return True
+            elif att == self.fromatt:
+                if self.srcdateatt is None:
+                    continue
+
+                newdate = self.srcdateparser(
+                    row[self._mapped(self.srcdateatt, namemapping)]
+                )
+                olddate = other[self.fromatt]
+
+                if newdate == olddate:
+                    continue
+                if isinstance(newdate, type(olddate)):
+                    return True
+
+                modref = self.targetconnection.getunderlyingmodule()
+                rowdate = modref.Date(
+                    newdate.year,
+                    newdate.month,
+                    newdate.day,
+                )
+                if (
+                    str(rowdate).strip("'\"")
+                    != str(olddate).strip("'\"")
+                ):
+                    return True
+            else:
+                if (
+                    row[self._mapped(att, namemapping)]
+                    != other[att]
+                ):
+                    return True
+
+        return False
+
+    def _cache_current(self, normalized):
+        keyvalue = normalized[self.key]
+        lookupvalues = tuple(
+            normalized[att] for att in self.lookupatts
+        )
+        self.keycache[lookupvalues] = keyvalue
+        self.rowcache[keyvalue] = tuple(
+            normalized[att] for att in self.all
+        )
+        self._pending[keyvalue] = normalized
+
+    def _close_current(self, currentkey, validto):
+        if currentkey in self._pending:
+            previous = self._pending.pop(currentkey)
+            previous[self.toatt] = validto
+            _BaseBulkloadable.insert(self, previous)
+        else:
+            self._superseded[currentkey] = validto
+            self._db_current.discard(currentkey)
+
+        self.rowcache.pop(currentkey, None)
+
+    def scdensure(self, row, namemapping={}):
+        keyname = self._mapped(self.key, namemapping)
+        versionname = self._mapped(self.versionatt, namemapping)
+        fromname = self._mapped(self.fromatt, namemapping)
+        toname = self._mapped(self.toatt, namemapping)
+
+        currentkey = self.lookup(row, namemapping)
+
+        if currentkey is None:
+            row[versionname] = 1
+            self._set_from(row, namemapping)
+            row[toname] = self.maxto
+            row[keyname] = self.idfinder(row, namemapping)
+            self._cache_current(self._normalize(row, namemapping))
+            return row[keyname]
+
+        other = self.getbykey(currentkey)
+
+        if not self._changed(row, other, namemapping):
+            row[keyname] = currentkey
+            row[versionname] = other[self.versionatt]
+            row[fromname] = other[self.fromatt]
+            row[toname] = other[self.toatt]
+            return currentkey
+
+        row.pop(keyname, None)
+        row[versionname] = other[self.versionatt] + 1
+        self._set_from(row, namemapping)
+        row[toname] = self.maxto
+        row[keyname] = self.idfinder(row, namemapping)
+
+        self._close_current(
+            currentkey,
+            self.tofinder(self.targetconnection, row, namemapping),
+        )
+        self._cache_current(self._normalize(row, namemapping))
+        return row[keyname]
+
+    @property
+    def awaitingrows(self):
+        """Rows waiting to be loaded, including pending current versions."""
+        return super().awaitingrows + len(self._pending)
+
+    def endload(self):
+        """Flush pending current versions and close superseded versions."""
+        for row in self._pending.values():
+            row[self.toatt] = self.maxto
+            _BaseBulkloadable.insert(self, row)
+        self._pending.clear()
+
+        _BaseBulkloadable.endload(self)
+
+        if self._superseded:
+            parameters = [
+                {self.key: keyvalue, self.toatt: validto}
+                for keyvalue, validto in self._superseded.items()
+            ]
+            self.targetconnection.executemany(
+                self.updatetodatesql,
+                parameters,
+            )
+            self._superseded.clear()
+
+    def insert(self, row, namemapping={}):
+        raise NotImplementedError(
+            "BulkSlowlyChangingDimension writes versions through scdensure"
+        )
+
+    def update(self, row, namemapping={}):
+        raise NotImplementedError(
+            "BulkSlowlyChangingDimension does not support update"
+        )
+
+    def getbyvals(self, values, namemapping={}):
+        raise NotImplementedError(
+            "BulkSlowlyChangingDimension does not support getbyvals"
+        )
+
+    def closecurrent(self, row, namemapping={}, end=pygrametl.today()):
+        raise NotImplementedError(
+            "BulkSlowlyChangingDimension does not support closecurrent"
+        )
+
+    def lookupasof(self, row, when, inclusive, namemapping={}):
+        raise NotImplementedError(
+            "BulkSlowlyChangingDimension does not support lookupasof"
+        )
+
+    def lookuprowasof(self, row, when, inclusive, namemapping={}):
+        raise NotImplementedError(
+            "BulkSlowlyChangingDimension does not support lookuprowasof"
+        )
 
 
 class SubprocessFactTable(object):
