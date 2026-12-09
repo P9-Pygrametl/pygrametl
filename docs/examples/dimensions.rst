@@ -518,8 +518,10 @@ Existing versions that are superseded are closed with buffered updates when
 ``prefill=True`` and an unlimited cache (``cachesize=-1``) are required.
 
 The class is intended for cold loads and incremental loads where the current
-version of every member fits in memory. It does not support type 1 attributes,
-:meth:`insert`, :meth:`ensure`, or :meth:`update`. :meth:`lookupasof`,
+version of every member fits in memory. It supports type 1 attributes through
+``type1atts``: latest-only updates are buffered, while update-all updates flush
+the buffered versions and update every version of the member. It does not
+support :meth:`insert`, :meth:`ensure`, or :meth:`update`. :meth:`lookupasof`,
 :meth:`lookuprowasof`, :meth:`getbyvals`, and :meth:`closecurrent` are
 supported, but they force a flush of buffered writes and are not intended for
 the hot loop. The ``bulkloader`` has the same interface as for

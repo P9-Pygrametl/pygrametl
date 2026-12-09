@@ -285,9 +285,12 @@ class BulkSlowlyChangingDimensionTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.bulk(prefill=False)
 
-    def test_type1atts_not_supported(self):
-        with self.assertRaises(NotImplementedError):
-            self.bulk(type1atts=["age"])
+    def test_type1atts_validation(self):
+        with self.assertRaises(ValueError):
+            self.bulk(type1atts=["surname"])
+
+        with self.assertRaises(ValueError):
+            self.bulk(type1atts=["name"])
 
     def test_missing_toatt_not_supported(self):
         with self.assertRaises(ValueError):
@@ -591,3 +594,144 @@ class BulkSlowlyChangingDimensionTest(unittest.TestCase):
 
         with self.assertRaises(NotImplementedError):
             dimension.update({"id": 1, "city": "Aalborg"})
+
+    def test_type1_latest_only_matches_scd(self):
+        rows = [{
+            "name": "Ann",
+            "age": 21,
+            "city": "Aarhus",
+            "from": "2010-03-03",
+        }]
+        expected = self.run_scd(
+            rows,
+            type1atts=[("age", False)],
+        )
+        actual = self.run_bulk(
+            rows,
+            type1atts=[("age", False)],
+        )
+        self.assertEqual(expected, actual)
+
+    def test_type1_update_all_matches_scd(self):
+        rows = [{
+            "name": "Ann",
+            "age": 21,
+            "city": "Aarhus",
+            "from": "2010-03-03",
+        }]
+        expected = self.run_scd(rows, type1atts=["age"])
+        actual = self.run_bulk(rows, type1atts=["age"])
+        self.assertEqual(expected, actual)
+
+    def test_type1_and_type2_latest_only_matches_scd(self):
+        rows = [{
+            "name": "Ann",
+            "age": 21,
+            "city": "Odense",
+            "from": "2010-04-01",
+        }]
+        expected = self.run_scd(
+            rows,
+            type1atts=[("age", False)],
+        )
+        actual = self.run_bulk(
+            rows,
+            type1atts=[("age", False)],
+        )
+        self.assertEqual(expected, actual)
+
+    def test_type1_and_type2_update_all_matches_scd(self):
+        rows = [{
+            "name": "Ann",
+            "age": 21,
+            "city": "Odense",
+            "from": "2010-04-01",
+        }]
+        expected = self.run_scd(rows, type1atts=["age"])
+        actual = self.run_bulk(rows, type1atts=["age"])
+        self.assertEqual(expected, actual)
+
+    def test_type1_on_pending_member_latest_only_matches_scd(self):
+        rows = [
+            {
+                "name": "Eve",
+                "age": 28,
+                "city": "Ebeltoft",
+                "from": "2010-01-01",
+            },
+            {
+                "name": "Eve",
+                "age": 29,
+                "city": "Ebeltoft",
+                "from": "2010-01-01",
+            },
+        ]
+        expected = self.run_scd(
+            rows,
+            empty=True,
+            type1atts=[("age", False)],
+        )
+        actual = self.run_bulk(
+            rows,
+            empty=True,
+            type1atts=[("age", False)],
+        )
+        self.assertEqual(expected, actual)
+
+    def test_type1_on_pending_member_update_all_matches_scd(self):
+        rows = [
+            {
+                "name": "Eve",
+                "age": 28,
+                "city": "Ebeltoft",
+                "from": "2010-01-01",
+            },
+            {
+                "name": "Eve",
+                "age": 29,
+                "city": "Ebeltoft",
+                "from": "2010-01-01",
+            },
+        ]
+        expected = self.run_scd(
+            rows,
+            empty=True,
+            type1atts=["age"],
+        )
+        actual = self.run_bulk(
+            rows,
+            empty=True,
+            type1atts=["age"],
+        )
+        self.assertEqual(expected, actual)
+
+    def test_type1_bounded_cache_update_all_matches_scd(self):
+        rows = [{
+            "name": "Ann",
+            "age": 21,
+            "city": "Aarhus",
+            "from": "2010-03-03",
+        }]
+        expected = self.run_scd(
+            rows,
+            cachesize=1,
+            type1atts=["age"],
+        )
+        actual = self.run_cached(
+            rows,
+            cachesize=1,
+            type1atts=["age"],
+        )
+        self.assertEqual(expected, actual)
+
+    def test_type1_mixed_flags_match_scd(self):
+        rows = [{
+            "name": "Ann",
+            "age": 21,
+            "city": "Odense",
+            "from": "2010-03-03",
+        }]
+        flags = [("age", False), ("city", True)]
+        expected = self.run_scd(rows, type1atts=flags)
+        actual = self.run_bulk(rows, type1atts=flags)
+        self.assertEqual(expected, actual)

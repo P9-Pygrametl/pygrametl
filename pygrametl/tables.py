@@ -3237,8 +3237,11 @@ class BulkSlowlyChangingDimension(_BaseBulkloadable, SlowlyChangingDimension):
     after the buffered versions have been inserted, so they can read the new
     rows from the database. Calling :meth:`endload` repeatedly is safe.
 
-    The current implementation does not support ``type1atts``,
-    :meth:`insert`, :meth:`ensure`, or :meth:`update`.
+    Type 1 attributes are supported through ``type1atts``. Latest-only type 1
+    updates are buffered or applied to pending versions. Update-all type 1
+    updates flush the buffered versions and update every version of the
+    member. The current implementation does not support :meth:`insert`,
+    :meth:`ensure`, or :meth:`update`.
     :meth:`lookupasof`, :meth:`lookuprowasof`, :meth:`getbyvals`, and
     :meth:`closecurrent` are supported, but they force a flush of buffered
     writes and are not intended for the hot loop.
@@ -3280,10 +3283,6 @@ class BulkSlowlyChangingDimension(_BaseBulkloadable, SlowlyChangingDimension):
         dependson=(),
         targetconnection=None,
     ):
-        if type1atts:
-            raise NotImplementedError(
-                "BulkSlowlyChangingDimension does not support type1atts"
-            )
         if versionatt is None:
             raise ValueError(
                 "BulkSlowlyChangingDimension requires versionatt"
@@ -3296,6 +3295,26 @@ class BulkSlowlyChangingDimension(_BaseBulkloadable, SlowlyChangingDimension):
             raise ValueError(
                 "BulkSlowlyChangingDimension requires toatt"
             )
+
+        type1names = [
+            att if type(att) is str else att[0]
+            for att in type1atts
+        ]
+        effective_lookupatts = (
+            list(lookupatts) if len(lookupatts) else list(attributes)
+        )
+        for att in type1names:
+            if att not in attributes:
+                raise ValueError(
+                    f"{att} not present in attributes"
+                )
+        overlap = set(type1names) & set(effective_lookupatts)
+        if overlap:
+            raise ValueError(
+                ", ".join(sorted(overlap))
+                + " in both type1atts and lookupatts"
+            )
+
         if self._require_full_cache:
             if cachesize != -1 or not prefill:
                 raise ValueError(
@@ -3326,35 +3345,44 @@ class BulkSlowlyChangingDimension(_BaseBulkloadable, SlowlyChangingDimension):
             dependson=dependson,
         )
 
-        SlowlyChangingDimension.__init__(
-            self,
-            name=name,
-            key=key,
-            attributes=attributes,
-            lookupatts=lookupatts,
-            orderingatt=orderingatt,
-            versionatt=versionatt,
-            fromatt=fromatt,
-            fromfinder=fromfinder,
-            toatt=toatt,
-            tofinder=tofinder,
-            minfrom=minfrom,
-            maxto=maxto,
-            srcdateatt=srcdateatt,
-            srcdateparser=srcdateparser,
-            type1atts=(),
-            cachesize=cachesize,
-            prefill=prefill,
-            idfinder=idfinder,
-            usefetchfirst=usefetchfirst,
-            useorderby=useorderby,
-            targetconnection=targetconnection,
-        )
+        try:
+            SlowlyChangingDimension.__init__(
+                self,
+                name=name,
+                key=key,
+                attributes=attributes,
+                lookupatts=lookupatts,
+                orderingatt=orderingatt,
+                versionatt=versionatt,
+                fromatt=fromatt,
+                fromfinder=fromfinder,
+                toatt=toatt,
+                tofinder=tofinder,
+                minfrom=minfrom,
+                maxto=maxto,
+                srcdateatt=srcdateatt,
+                srcdateparser=srcdateparser,
+                type1atts=type1atts,
+                cachesize=cachesize,
+                prefill=prefill,
+                idfinder=idfinder,
+                usefetchfirst=usefetchfirst,
+                useorderby=useorderby,
+                targetconnection=targetconnection,
+            )
+        except Exception:
+            # Dimension.__init__ registers itself before all validation
+            # completes. Do not leave a partially initialised table behind.
+            if self in pygrametl._alltables:
+                pygrametl._alltables.remove(self)
+            raise
 
         # Current versions created during this load that are not yet written.
         self._pending = {}
         # Existing current versions that must be closed at endload.
         self._superseded = {}
+        # Buffered type 1 updates for versions already in the database.
+        self._type1_updates = {}
         # Keys that were present in the database when the load started.
         self._db_current = {
             self.keycache[lookupvalues]
@@ -3405,18 +3433,103 @@ class BulkSlowlyChangingDimension(_BaseBulkloadable, SlowlyChangingDimension):
                 namemapping,
             )
 
-    def _changed(self, row, other, namemapping):
-        """Return True if the row starts a new version of the member."""
-        addnewversion, type1updates = self._compare_version(
-            row,
-            other,
-            namemapping,
-        )
-        if type1updates:
-            raise NotImplementedError(
-                "BulkSlowlyChangingDimension does not support type1atts"
+    def _update_cached_row(self, keyvalue, updates):
+        if keyvalue not in self.rowcache:
+            return
+        row = dict(zip(self.all, self.rowcache[keyvalue]))
+        row.update(updates)
+        self.rowcache[keyvalue] = tuple(row[att] for att in self.all)
+
+    def _apply_type1_updates(self, updates, other, addnewversion):
+        if not updates:
+            return
+
+        latest = {
+            att: value
+            for att, value in updates.items()
+            if not self.type1attsupdateall[att]
+        }
+        allversions = {
+            att: value
+            for att, value in updates.items()
+            if self.type1attsupdateall[att]
+        }
+
+        currentkey = other[self.key]
+
+        if latest and not addnewversion:
+            if currentkey in self._pending:
+                self._pending[currentkey].update(latest)
+            else:
+                self._type1_updates.setdefault(
+                    currentkey,
+                    {},
+                ).update(latest)
+            self._update_cached_row(currentkey, latest)
+
+        if allversions:
+            self._apply_type1_updates_all(
+                currentkey,
+                other,
+                allversions,
             )
-        return addnewversion
+
+    def _apply_type1_updates_all(self, currentkey, other, updates):
+        # All existing versions must be in the database before the update.
+        self._flush()
+
+        self.targetconnection.execute(self.keylookupsql, other)
+        keys = [
+            entry[0]
+            for entry in self.targetconnection.fetchalltuples()
+        ]
+        if not keys:
+            return
+
+        valueparts = ", ".join(
+            f"{self.quote(att)} = %({att})s"
+            for att in updates
+        )
+        keyparts = ", ".join(str(keyvalue) for keyvalue in keys)
+        sql = (
+            f"UPDATE {self.name} SET {valueparts} "
+            f"WHERE {self.quote(self.key)} IN ({keyparts})"
+        )
+        self.targetconnection.execute(sql, updates)
+
+        for keyvalue in keys:
+            if keyvalue in self.rowcache:
+                del self.rowcache[keyvalue]
+
+    def _flush_type1_updates(self):
+        if not self._type1_updates:
+            return
+
+        groups = {}
+        for keyvalue, updates in self._type1_updates.items():
+            signature = tuple(sorted(updates))
+            groups.setdefault(signature, []).append(
+                (keyvalue, updates)
+            )
+
+        for signature, entries in groups.items():
+            valueparts = ", ".join(
+                f"{self.quote(att)} = %({att})s"
+                for att in signature
+            )
+            sql = (
+                f"UPDATE {self.name} SET {valueparts} "
+                f"WHERE {self.quote(self.key)} = %({self.key})s"
+            )
+            parameters = []
+            for keyvalue, updates in entries:
+                params = dict(updates)
+                params[self.key] = keyvalue
+                parameters.append(params)
+
+            self.targetconnection.executemany(sql, parameters)
+
+        self._type1_updates.clear()
 
     def _cache_current(self, normalized):
         keyvalue = normalized[self.key]
@@ -3438,6 +3551,7 @@ class BulkSlowlyChangingDimension(_BaseBulkloadable, SlowlyChangingDimension):
             len(self._pending)
             + len(self._superseded)
             + len(self._custom_closings)
+            + len(self._type1_updates)
             >= threshold
         ):
             self._flush()
@@ -3449,6 +3563,8 @@ class BulkSlowlyChangingDimension(_BaseBulkloadable, SlowlyChangingDimension):
         self._pending.clear()
 
         self._bulkloadnow()
+
+        self._flush_type1_updates()
 
         if self._superseded:
             parameters = [
@@ -3530,8 +3646,19 @@ class BulkSlowlyChangingDimension(_BaseBulkloadable, SlowlyChangingDimension):
             return row[keyname]
 
         other = self.getbykey(currentkey)
+        addnewversion, type1updates = self._compare_version(
+            row,
+            other,
+            namemapping,
+        )
+        if type1updates:
+            self._apply_type1_updates(
+                type1updates,
+                other,
+                addnewversion,
+            )
 
-        if not self._changed(row, other, namemapping):
+        if not addnewversion:
             row[keyname] = currentkey
             row[versionname] = other[self.versionatt]
             row[fromname] = other[self.fromatt]
@@ -3591,6 +3718,7 @@ class BulkSlowlyChangingDimension(_BaseBulkloadable, SlowlyChangingDimension):
             and not self._pending
             and not self._superseded
             and not self._custom_closings
+            and not self._type1_updates
             and self.awaitingrows == 0
         ):
             return
@@ -3655,8 +3783,9 @@ class CachedBulkSlowlyChangingDimension(BulkSlowlyChangingDimension):
     cache.
 
     The same limitations as :class:`.BulkSlowlyChangingDimension` apply:
-    ``type1atts``, :meth:`insert`, :meth:`ensure`, and :meth:`update` are not
-    supported. The flush-forcing methods have the same cost as in
+    :meth:`insert`, :meth:`ensure`, and :meth:`update` are not supported.
+    Type 1 attributes are supported with the same buffered/update-all
+    trade-off. The flush-forcing methods have the same cost as in
     :class:`.BulkSlowlyChangingDimension`.
     """
 
