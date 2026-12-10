@@ -3,6 +3,17 @@
 Our additions and reimplementations of `pygrametl`, with links to where each piece lives in
 this repository.
 
+## Overview
+
+| Contribution | Type | Location |
+|--------------|------|----------|
+| `AsyncCSVSource` | Async extension of `CSVSource` | [asyncdatasources.py](pygrametl/asyncdatasources.py#L30) |
+| `AsyncSQLSource` | Async extension of `SQLSource` | [asyncdatasources.py](pygrametl/asyncdatasources.py#L195) |
+| `AsyncMergeJoiningSource` | Async extension of `MergeJoiningSource` | [asyncdatasources.py](pygrametl/asyncdatasources.py#L333) |
+| `nogil.Value` & `JoinableQueue` | Thread-based helpers for free-threaded Python | [nogil.py](pygrametl/nogil.py#L7) |
+| `PipelinedConnectionWrapper` | `ConnectionWrapper` using psycopg 3 pipeline mode | [__init__.py](pygrametl/__init__.py#L1298) |
+| GIL-aware parallel backend | Process/thread selection in `parallel.py` | [parallel.py](pygrametl/parallel.py#L45) |
+| Commit ordering fix | FIFO race fix in `SharedConnectionWrapperClient.commit()` | [parallel.py](pygrametl/parallel.py#L930) |
 
 ## asyncdatasources.py
 
