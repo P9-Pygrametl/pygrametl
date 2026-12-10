@@ -3230,6 +3230,10 @@ class BulkSlowlyChangingDimension(_BaseBulkloadable, SlowlyChangingDimension):
     ``bulkloader``. Existing versions are closed with one buffered
     ``UPDATE`` per member when :meth:`endload` is called.
 
+    ``bulkloader`` is optional. When it is omitted, a default loader writes
+    rows with :meth:`ConnectionWrapper.executemany` in batches of 1000 rows.
+    Provide a custom loader for COPY or multi-row INSERT performance.
+
     The bulk path requires ``prefill=True`` and an unlimited cache
     (``cachesize=-1``) so that version decisions never need a database read
     while writes are buffered. It supports cold loads and incremental loads
@@ -3254,7 +3258,7 @@ class BulkSlowlyChangingDimension(_BaseBulkloadable, SlowlyChangingDimension):
         name,
         key,
         attributes,
-        bulkloader,
+        bulkloader=None,
         lookupatts=(),
         orderingatt=None,
         versionatt=None,
@@ -3328,6 +3332,17 @@ class BulkSlowlyChangingDimension(_BaseBulkloadable, SlowlyChangingDimension):
                 "and prefill=True so version decisions never read a stale "
                 "database state"
             )
+
+        if bulkloader is None:
+            if usefilename:
+                raise ValueError(
+                    "The default bulkloader does not support "
+                    "usefilename=True; provide a bulkloader or use a "
+                    "file object"
+                )
+            if nullsubst is None:
+                nullsubst = "\\N"
+            bulkloader = self._defaultbulkloader
 
         _BaseBulkloadable.__init__(
             self,
@@ -3432,6 +3447,51 @@ class BulkSlowlyChangingDimension(_BaseBulkloadable, SlowlyChangingDimension):
                 row,
                 namemapping,
             )
+
+    _default_bulk_batchsize = 1000
+
+    def _defaultbulkloader(
+        self,
+        name,
+        atts,
+        fieldsep,
+        rowsep,
+        nullval,
+        filehandle,
+    ):
+        """Load a temporary file with pygrametl's DB-API executemany."""
+        columns = ", ".join(self.quotelist(atts))
+        placeholders = ", ".join(
+            f"%({att})s" for att in atts
+        )
+        sql = (
+            f"INSERT INTO {self.quote(name)} ({columns}) "
+            f"VALUES ({placeholders})"
+        )
+        batch = []
+
+        def flush():
+            if not batch:
+                return
+            self.targetconnection.executemany(sql, batch)
+            batch.clear()
+
+        for line in filehandle:
+            if isinstance(line, bytes):
+                line = line.decode(self.encoding)
+            values = line.rstrip(rowsep).split(fieldsep)
+            batch.append({
+                att: (
+                    None
+                    if nullval is not None and value == nullval
+                    else value
+                )
+                for att, value in zip(atts, values)
+            })
+            if len(batch) >= self._default_bulk_batchsize:
+                flush()
+
+        flush()
 
     def _update_cached_row(self, keyvalue, updates):
         if keyvalue not in self.rowcache:

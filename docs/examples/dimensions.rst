@@ -511,8 +511,8 @@ BulkSlowlyChangingDimension
 ---------------------------
 :class:`.BulkSlowlyChangingDimension` is a type 2 slowly changing dimension
 optimized for high-throughput loading. It keeps the current version of every
-member in memory, buffers new versions, and calls a user-provided
-``bulkloader`` when the buffer is full or when :meth:`endload` is called.
+member in memory, buffers new versions, and calls a ``bulkloader`` when the
+buffer is full or when :meth:`endload` is called.
 Existing versions that are superseded are closed with buffered updates when
 :meth:`endload` is called. Because version decisions are made from memory,
 ``prefill=True`` and an unlimited cache (``cachesize=-1``) are required.
@@ -524,7 +524,11 @@ the buffered versions and update every version of the member. It does not
 support :meth:`insert`, :meth:`ensure`, or :meth:`update`. :meth:`lookupasof`,
 :meth:`lookuprowasof`, :meth:`getbyvals`, and :meth:`closecurrent` are
 supported, but they force a flush of buffered writes and are not intended for
-the hot loop. The ``bulkloader`` has the same interface as for
+the hot loop.
+
+``bulkloader`` is optional. When it is omitted, a DB-API ``executemany``
+loader is used in batches of 1000 rows. Provide a custom loader for COPY or
+multi-row INSERT performance. The ``bulkloader`` has the same interface as for
 :class:`.BulkDimension`. Custom ``tofinder`` functions are invoked after the
 buffered versions have been inserted, and :meth:`endload` may be called more
 than once.
@@ -539,16 +543,16 @@ than once.
 	versionatt='version',
 	fromatt='validfrom',
 	toatt='validto',
-	srcdateatt='lastmoddate',
-	cachesize=-1,
-	prefill=True,
-	bulkloader=bulkloader)
+	srcdateatt='lastmoddate')
 
     for row in rows:
 	row['pageid'] = pageDimension.scdensure(row)
 
     # Write the remaining current versions before committing
     pageDimension.endload()
+
+A custom ``bulkloader`` can be supplied for COPY or multi-row INSERT
+performance.
 
 CachedBulkSlowlyChangingDimension
 ---------------------------------
@@ -574,9 +578,7 @@ same warning: they temporarily negate the benefit of buffering.
 	fromatt='validfrom',
 	toatt='validto',
 	srcdateatt='lastmoddate',
-	cachesize=10000,
-	prefill=True,
-	bulkloader=bulkloader)
+	cachesize=10000)
 
     for row in rows:
 	row['pageid'] = pageDimension.scdensure(row)

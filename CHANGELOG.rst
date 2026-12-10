@@ -4,11 +4,16 @@ Unreleased
   ``UnpivotingSource`` a new class that adds support for reshaping
   wide rows into long rows. (Thanks to Huu Hung Nguyen)
 
-  ``BulkSlowlyChangingDimension``, a type 2 slowly changing dimension that
-  buffers new versions and loads them with a user-provided bulk loader. It
-  requires ``prefill=True`` and an unlimited cache, supports type 1
-  attributes through ``type1atts``, and does not support ``insert``,
-  ``ensure``, or ``update``.
+  ``BulkSlowlyChangingDimension``, a type 2 slowly changing dimension
+  optimized for high-throughput loading. It keeps the current version of each
+  member in memory, buffers new versions, and loads them with a user-provided
+  bulk loader or, when ``bulkloader`` is omitted, a DB-API ``executemany``
+  loader in batches of 1000 rows. It requires ``prefill=True`` and
+  ``cachesize=-1``, supports type 1 attributes through ``type1atts``
+  (latest-only updates are buffered while update-all updates flush buffered
+  versions), supports ``lookupasof``, ``lookuprowasof``, ``getbyvals``, and
+  ``closecurrent``, and does not support ``insert``, ``ensure``, or
+  ``update``.
 
   ``CachedBulkSlowlyChangingDimension``, a bounded-cache variant of
   ``BulkSlowlyChangingDimension`` that flushes buffered writes before database
@@ -18,20 +23,12 @@ Unreleased
   A ``cachesize`` of 0 could lead to an ``AttributeError`` in
   ``SlowlyChangingDimension`` (GitHub issue #98).
 
+  ``SharedConnectionWrapperClient.executemany`` could lose rows when the
+  caller reused the parameter sequence after the call, because the parameters
+  are enqueued asynchronously for the shared connection. The parameters are
+  now snapshotted before they are enqueued.
+
 **Changed**
-  ``BulkSlowlyChangingDimension`` now defers custom ``tofinder`` calls until
-  the buffered versions have been inserted and makes ``endload`` idempotent.
-
-  ``BulkSlowlyChangingDimension`` and ``CachedBulkSlowlyChangingDimension`` now
-  support ``lookupasof``, ``lookuprowasof``, ``getbyvals``, and
-  ``closecurrent`` by flushing buffered writes first. ``insert``, ``ensure``,
-  and ``update`` remain unsupported.
-
-  ``BulkSlowlyChangingDimension`` and ``CachedBulkSlowlyChangingDimension`` now
-  support type 1 attributes through ``type1atts``. Latest-only type 1 updates
-  are buffered; update-all type 1 updates flush buffered versions and update
-  every version of the member.
-
   Changed the two exceptions that ``createflow()`` can raised from ``ValueError``
   to ``TypeError`` to satisfy the new lints in Ruff 0.16.x (GitHub issue #97)
 

@@ -735,3 +735,48 @@ class BulkSlowlyChangingDimensionTest(unittest.TestCase):
         expected = self.run_scd(rows, type1atts=flags)
         actual = self.run_bulk(rows, type1atts=flags)
         self.assertEqual(expected, actual)
+
+    def test_default_bulkloader_matches_scd(self):
+        expected = self.run_scd(input_rows())
+        actual = self.run_bulk(input_rows(), bulkloader=None)
+        self.assertEqual(expected, actual)
+
+    def test_default_bulkloader_handles_none(self):
+        rows = [{
+            "name": "Eve",
+            "age": 28,
+            "city": "Ebeltoft",
+            "from": "2010-01-01",
+        }]
+        expected = self.run_scd(rows, empty=True)
+        actual = self.run_bulk(
+            rows,
+            empty=True,
+            bulkloader=None,
+        )
+        self.assertEqual(expected, actual)
+        self.assertIsNone(actual[0][5])
+
+    def test_default_bulkloader_batches_large_input(self):
+        rows = [
+            {
+                "name": f"Member{index}",
+                "age": 20,
+                "city": f"City{index}",
+                "from": "2010-01-01",
+            }
+            for index in range(1100)
+        ]
+
+        expected = self.run_scd(rows, empty=True)
+        actual = self.run_bulk(
+            rows,
+            empty=True,
+            bulkloader=None,
+            bulksize=2000,
+        )
+        self.assertEqual(expected, actual)
+
+    def test_default_bulkloader_rejects_usefilename(self):
+        with self.assertRaises(ValueError):
+            self.bulk(bulkloader=None, usefilename=True)
