@@ -858,9 +858,15 @@ class UnpivotingSource(object):
 
 if not sys.platform.startswith("java") and sys.version_info >= (3, 10):
     from pygrametl.asyncdatasources import (  # noqa: F401
+        AsyncCSVSource,
         AsyncMergeJoiningSource,
         AsyncSQLSource,
-        AsyncCSVSource,
     )
 
-    __all__.extend(["AsyncMergeJoiningSource", "AsyncSQLSource", "AsyncCSVSource",])
+    __all__.extend(
+        [
+            "AsyncCSVSource",
+            "AsyncMergeJoiningSource",
+            "AsyncSQLSource",
+        ]
+    )

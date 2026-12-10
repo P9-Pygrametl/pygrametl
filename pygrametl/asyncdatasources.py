@@ -5,13 +5,12 @@ from pygrametl.datasources to preserve compatibility with Jython.
 """
 
 import asyncio
-from csv import DictReader
 import os
+from csv import DictReader
 
 
 def _read_csv_batch(reader, size):
-    """Read at most size rows from a csv.DictReader.
-    """
+    """Read at most size rows from a csv.DictReader."""
     rows = []
 
     try:
@@ -47,7 +46,7 @@ class AsyncCSVSource(object):
         prefetch=2,
         encoding="utf-8",
         errors=None,
-        **kwds
+        **kwds,
     ):
         """Arguments:
 
@@ -113,7 +112,7 @@ class AsyncCSVSource(object):
                 self.restval,
                 self.dialect,
                 *self.args,
-                **self.kwds
+                **self.kwds,
             )
 
             if self.fetchsize <= 0:

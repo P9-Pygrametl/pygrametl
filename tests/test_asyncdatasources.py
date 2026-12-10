@@ -253,9 +253,7 @@ class AsyncCSVSourceTest(unittest.IsolatedAsyncioTestCase):
 
             # The consumer is not requesting another row, but the producer
             # must still read the next batch in the background.
-            await asyncio.wait_for(
-                asyncio.to_thread(read_second_batch.wait), timeout=2
-            )
+            await asyncio.wait_for(asyncio.to_thread(read_second_batch.wait), timeout=2)
         finally:
             await iterator.aclose()
 
