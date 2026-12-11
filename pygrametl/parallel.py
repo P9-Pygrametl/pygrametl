@@ -880,7 +880,16 @@ class SharedConnectionWrapperClient(object):
         self.__enqueue("execute", stmt, arguments, None, translate)
 
     def executemany(self, stmt, params, translate=True):
-        """Execute a sequence of statements."""
+        """Execute a sequence of statements.
+
+        Arguments:
+
+        - stmt: the statement to execute
+        - params: a sequence of parameter mappings
+        - translate: decides if translation from 'pyformat' to the
+          underlying connection's format should take place. Default: True
+        """
+        params = list(params)
         self.__enqueue("executemany", stmt, params, translate)
 
     def rowfactory(self, names=None):
