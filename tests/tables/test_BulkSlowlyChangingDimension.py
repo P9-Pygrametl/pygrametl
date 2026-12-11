@@ -37,12 +37,14 @@ def many_rows():
     rows = []
     for index in range(8):
         for month in range(1, 4):
-            rows.append({
-                "name": f"Member{index}",
-                "age": 20 + month,
-                "city": f"City{index}",
-                "from": f"2010-{month:02d}-01",
-            })
+            rows.append(
+                {
+                    "name": f"Member{index}",
+                    "age": 20 + month,
+                    "city": f"City{index}",
+                    "from": f"2010-{month:02d}-01",
+                }
+            )
     return rows
 
 
@@ -214,16 +216,18 @@ class BulkSlowlyChangingDimensionTest(unittest.TestCase):
         self.assertEqual(expected, actual)
 
     def test_new_member_respects_provided_key_and_dates(self):
-        rows = [{
-            "id": 99,
-            "name": "Dan",
-            "age": 45,
-            "city": "Dublin",
-            "fromdate": "2000-01-01",
-            "todate": "2000-02-02",
-            "version": 7,
-            "from": "2010-01-02",
-        }]
+        rows = [
+            {
+                "id": 99,
+                "name": "Dan",
+                "age": 45,
+                "city": "Dublin",
+                "fromdate": "2000-01-01",
+                "todate": "2000-02-02",
+                "version": 7,
+                "from": "2010-01-02",
+            }
+        ]
 
         expected = self.run_scd(rows, empty=True)
         actual = self.run_bulk(rows, empty=True)
@@ -234,13 +238,15 @@ class BulkSlowlyChangingDimensionTest(unittest.TestCase):
         )
 
     def test_changed_member_overwrites_provided_fromdate(self):
-        rows = [{
-            "name": "Ann",
-            "age": 20,
-            "city": "Odense",
-            "fromdate": "2000-01-01",
-            "from": "2010-04-01",
-        }]
+        rows = [
+            {
+                "name": "Ann",
+                "age": 20,
+                "city": "Odense",
+                "fromdate": "2000-01-01",
+                "from": "2010-04-01",
+            }
+        ]
 
         expected = self.run_scd(rows)
         actual = self.run_bulk(rows)
@@ -251,7 +257,9 @@ class BulkSlowlyChangingDimensionTest(unittest.TestCase):
         self.connection_wrapper.execute("DELETE FROM customers")
         dimension = self.bulk(bulksize=10)
 
-        dimension.scdensure({"name": "Ann", "age": 20, "city": "Aalborg", "from": "2010-01-01"})
+        dimension.scdensure(
+            {"name": "Ann", "age": 20, "city": "Aalborg", "from": "2010-01-01"}
+        )
         self.assertEqual(dimension.awaitingrows, 1)
 
         self.connection_wrapper.execute("SELECT COUNT(*) FROM customers")
@@ -301,12 +309,18 @@ class BulkSlowlyChangingDimensionTest(unittest.TestCase):
         self.connection_wrapper.execute("DELETE FROM customers")
         dimension = self.bulk(bulksize=2)
 
-        dimension.scdensure({"name": "Ann", "age": 20, "city": "Aalborg", "from": "2010-01-01"})
-        dimension.scdensure({"name": "Ann", "age": 20, "city": "Aarhus", "from": "2010-02-01"})
+        dimension.scdensure(
+            {"name": "Ann", "age": 20, "city": "Aalborg", "from": "2010-01-01"}
+        )
+        dimension.scdensure(
+            {"name": "Ann", "age": 20, "city": "Aarhus", "from": "2010-02-01"}
+        )
         self.connection_wrapper.execute("SELECT COUNT(*) FROM customers")
         self.assertEqual(self.connection_wrapper.fetchonetuple()[0], 0)
 
-        dimension.scdensure({"name": "Ann", "age": 20, "city": "Odense", "from": "2010-03-01"})
+        dimension.scdensure(
+            {"name": "Ann", "age": 20, "city": "Odense", "from": "2010-03-01"}
+        )
         self.connection_wrapper.execute("SELECT COUNT(*) FROM customers")
         self.assertEqual(self.connection_wrapper.fetchonetuple()[0], 2)
 
@@ -321,7 +335,9 @@ class BulkSlowlyChangingDimensionTest(unittest.TestCase):
         self.connection_wrapper.execute("DELETE FROM customers")
         dimension = self.bulk()
 
-        dimension.scdensure({"name": "Ann", "age": 20, "city": "Aalborg", "from": "2010-01-01"})
+        dimension.scdensure(
+            {"name": "Ann", "age": 20, "city": "Aalborg", "from": "2010-01-01"}
+        )
         dimension.endload()
         dimension.endload()
         self.connection_wrapper.commit()
@@ -334,9 +350,13 @@ class BulkSlowlyChangingDimensionTest(unittest.TestCase):
         self.connection_wrapper.execute("DELETE FROM customers")
         dimension = self.bulk()
 
-        dimension.scdensure({"name": "Ann", "age": 20, "city": "Aalborg", "from": "2010-01-01"})
+        dimension.scdensure(
+            {"name": "Ann", "age": 20, "city": "Aalborg", "from": "2010-01-01"}
+        )
         dimension.endload()
-        dimension.scdensure({"name": "Bob", "age": 31, "city": "Boston", "from": "2010-02-01"})
+        dimension.scdensure(
+            {"name": "Bob", "age": 31, "city": "Boston", "from": "2010-02-01"}
+        )
         dimension.endload()
         self.connection_wrapper.commit()
 
@@ -379,24 +399,30 @@ class BulkSlowlyChangingDimensionTest(unittest.TestCase):
         self.connection_wrapper.execute("DELETE FROM customers")
         dimension = self.cached(cachesize=1)
 
-        ann = dimension.scdensure({
-            "name": "Ann",
-            "age": 20,
-            "city": "Aalborg",
-            "from": "2010-01-01",
-        })
-        dimension.scdensure({
-            "name": "Bob",
-            "age": 31,
-            "city": "Boston",
-            "from": "2010-02-01",
-        })
-        dimension.scdensure({
-            "name": "Charlie",
-            "age": 19,
-            "city": "Copenhagen",
-            "from": "2010-03-01",
-        })
+        ann = dimension.scdensure(
+            {
+                "name": "Ann",
+                "age": 20,
+                "city": "Aalborg",
+                "from": "2010-01-01",
+            }
+        )
+        dimension.scdensure(
+            {
+                "name": "Bob",
+                "age": 31,
+                "city": "Boston",
+                "from": "2010-02-01",
+            }
+        )
+        dimension.scdensure(
+            {
+                "name": "Charlie",
+                "age": 19,
+                "city": "Copenhagen",
+                "from": "2010-03-01",
+            }
+        )
 
         self.assertEqual(dimension.lookup({"name": "Ann"}), ann)
         self.assertEqual(dimension.getbykey(ann)["city"], "Aalborg")
@@ -420,24 +446,28 @@ class BulkSlowlyChangingDimensionTest(unittest.TestCase):
         dimension = self.cached(cachesize=2)
 
         for index in range(10):
-            dimension.scdensure({
-                "name": f"Member{index}",
-                "age": 20,
-                "city": f"City{index}",
-                "from": "2010-01-01",
-            })
+            dimension.scdensure(
+                {
+                    "name": f"Member{index}",
+                    "age": 20,
+                    "city": f"City{index}",
+                    "from": "2010-01-01",
+                }
+            )
             self.assertLess(len(dimension._pending), 2)
 
         dimension.endload()
         self.connection_wrapper.commit()
 
     def test_cached_does_not_reclose_manually_closed_version(self):
-        rows = [{
-            "name": "Zed",
-            "age": 21,
-            "city": "Z",
-            "from": "2010-01-01",
-        }]
+        rows = [
+            {
+                "name": "Zed",
+                "age": 21,
+                "city": "Z",
+                "from": "2010-01-01",
+            }
+        ]
         results = []
 
         for factory in (self.scd, self.cached):
@@ -458,12 +488,14 @@ class BulkSlowlyChangingDimensionTest(unittest.TestCase):
         self.assertEqual(results[0], results[1])
 
     def test_lookupasof_flushes_pending_versions(self):
-        rows = [{
-            "name": "Ann",
-            "age": 20,
-            "city": "Odense",
-            "from": "2010-04-01",
-        }]
+        rows = [
+            {
+                "name": "Ann",
+                "age": 20,
+                "city": "Odense",
+                "from": "2010-04-01",
+            }
+        ]
         results = []
 
         for factory in (self.scd, self.bulk):
@@ -483,12 +515,14 @@ class BulkSlowlyChangingDimensionTest(unittest.TestCase):
         self.assertEqual(results[0], results[1])
 
     def test_lookuprowasof_flushes_pending_versions(self):
-        rows = [{
-            "name": "Ann",
-            "age": 20,
-            "city": "Odense",
-            "from": "2010-04-01",
-        }]
+        rows = [
+            {
+                "name": "Ann",
+                "age": 20,
+                "city": "Odense",
+                "from": "2010-04-01",
+            }
+        ]
         results = []
 
         for factory in (self.scd, self.bulk):
@@ -496,23 +530,27 @@ class BulkSlowlyChangingDimensionTest(unittest.TestCase):
             dimension = factory()
             for row in copy.deepcopy(rows):
                 dimension.scdensure(row)
-            results.append(dimension.lookuprowasof(
-                {"name": "Ann"},
-                "2010-05-01",
-                (True, True),
-            ))
+            results.append(
+                dimension.lookuprowasof(
+                    {"name": "Ann"},
+                    "2010-05-01",
+                    (True, True),
+                )
+            )
             dimension.endload()
             self.connection_wrapper.commit()
 
         self.assertEqual(results[0], results[1])
 
     def test_getbyvals_flushes_pending_versions(self):
-        rows = [{
-            "name": "Eve",
-            "age": 28,
-            "city": "Ebeltoft",
-            "from": "2010-01-01",
-        }]
+        rows = [
+            {
+                "name": "Eve",
+                "age": 28,
+                "city": "Ebeltoft",
+                "from": "2010-01-01",
+            }
+        ]
         results = []
 
         for factory in (self.scd, self.bulk):
@@ -535,12 +573,14 @@ class BulkSlowlyChangingDimensionTest(unittest.TestCase):
             for row in copy.deepcopy(input_rows()):
                 dimension.scdensure(row)
             dimension.closecurrent({"name": "Ann"}, end="2015-01-01")
-            dimension.scdensure({
-                "name": "Ann",
-                "age": 22,
-                "city": "Copenhagen",
-                "from": "2016-01-01",
-            })
+            dimension.scdensure(
+                {
+                    "name": "Ann",
+                    "age": 22,
+                    "city": "Copenhagen",
+                    "from": "2016-01-01",
+                }
+            )
             dimension.endload()
             self.connection_wrapper.commit()
             results.append(self.fetch_rows())
@@ -555,12 +595,14 @@ class BulkSlowlyChangingDimensionTest(unittest.TestCase):
             dimension = factory()
             dimension.closecurrent({"name": "Bob"}, end="2015-01-01")
             dimension.closecurrent({"name": "Bob"}, end="2015-01-01")
-            dimension.scdensure({
-                "name": "Bob",
-                "age": 33,
-                "city": "Boston",
-                "from": "2016-01-01",
-            })
+            dimension.scdensure(
+                {
+                    "name": "Bob",
+                    "age": 33,
+                    "city": "Boston",
+                    "from": "2016-01-01",
+                }
+            )
             dimension.endload()
             self.connection_wrapper.commit()
             results.append(self.fetch_rows())
@@ -596,12 +638,14 @@ class BulkSlowlyChangingDimensionTest(unittest.TestCase):
             dimension.update({"id": 1, "city": "Aalborg"})
 
     def test_type1_latest_only_matches_scd(self):
-        rows = [{
-            "name": "Ann",
-            "age": 21,
-            "city": "Aarhus",
-            "from": "2010-03-03",
-        }]
+        rows = [
+            {
+                "name": "Ann",
+                "age": 21,
+                "city": "Aarhus",
+                "from": "2010-03-03",
+            }
+        ]
         expected = self.run_scd(
             rows,
             type1atts=[("age", False)],
@@ -613,23 +657,27 @@ class BulkSlowlyChangingDimensionTest(unittest.TestCase):
         self.assertEqual(expected, actual)
 
     def test_type1_update_all_matches_scd(self):
-        rows = [{
-            "name": "Ann",
-            "age": 21,
-            "city": "Aarhus",
-            "from": "2010-03-03",
-        }]
+        rows = [
+            {
+                "name": "Ann",
+                "age": 21,
+                "city": "Aarhus",
+                "from": "2010-03-03",
+            }
+        ]
         expected = self.run_scd(rows, type1atts=["age"])
         actual = self.run_bulk(rows, type1atts=["age"])
         self.assertEqual(expected, actual)
 
     def test_type1_and_type2_latest_only_matches_scd(self):
-        rows = [{
-            "name": "Ann",
-            "age": 21,
-            "city": "Odense",
-            "from": "2010-04-01",
-        }]
+        rows = [
+            {
+                "name": "Ann",
+                "age": 21,
+                "city": "Odense",
+                "from": "2010-04-01",
+            }
+        ]
         expected = self.run_scd(
             rows,
             type1atts=[("age", False)],
@@ -641,12 +689,14 @@ class BulkSlowlyChangingDimensionTest(unittest.TestCase):
         self.assertEqual(expected, actual)
 
     def test_type1_and_type2_update_all_matches_scd(self):
-        rows = [{
-            "name": "Ann",
-            "age": 21,
-            "city": "Odense",
-            "from": "2010-04-01",
-        }]
+        rows = [
+            {
+                "name": "Ann",
+                "age": 21,
+                "city": "Odense",
+                "from": "2010-04-01",
+            }
+        ]
         expected = self.run_scd(rows, type1atts=["age"])
         actual = self.run_bulk(rows, type1atts=["age"])
         self.assertEqual(expected, actual)
@@ -706,12 +756,14 @@ class BulkSlowlyChangingDimensionTest(unittest.TestCase):
         self.assertEqual(expected, actual)
 
     def test_type1_bounded_cache_update_all_matches_scd(self):
-        rows = [{
-            "name": "Ann",
-            "age": 21,
-            "city": "Aarhus",
-            "from": "2010-03-03",
-        }]
+        rows = [
+            {
+                "name": "Ann",
+                "age": 21,
+                "city": "Aarhus",
+                "from": "2010-03-03",
+            }
+        ]
         expected = self.run_scd(
             rows,
             cachesize=1,
@@ -725,12 +777,14 @@ class BulkSlowlyChangingDimensionTest(unittest.TestCase):
         self.assertEqual(expected, actual)
 
     def test_type1_mixed_flags_match_scd(self):
-        rows = [{
-            "name": "Ann",
-            "age": 21,
-            "city": "Odense",
-            "from": "2010-03-03",
-        }]
+        rows = [
+            {
+                "name": "Ann",
+                "age": 21,
+                "city": "Odense",
+                "from": "2010-03-03",
+            }
+        ]
         flags = [("age", False), ("city", True)]
         expected = self.run_scd(rows, type1atts=flags)
         actual = self.run_bulk(rows, type1atts=flags)
@@ -742,12 +796,14 @@ class BulkSlowlyChangingDimensionTest(unittest.TestCase):
         self.assertEqual(expected, actual)
 
     def test_default_bulkloader_handles_none(self):
-        rows = [{
-            "name": "Eve",
-            "age": 28,
-            "city": "Ebeltoft",
-            "from": "2010-01-01",
-        }]
+        rows = [
+            {
+                "name": "Eve",
+                "age": 28,
+                "city": "Ebeltoft",
+                "from": "2010-01-01",
+            }
+        ]
         expected = self.run_scd(rows, empty=True)
         actual = self.run_bulk(
             rows,

@@ -1311,9 +1311,9 @@ class SlowlyChangingDimension(Dimension):
                         # are equal.
                         modref = self.targetconnection.getunderlyingmodule()
                         rowdate = modref.Date(rdt.year, rdt.month, rdt.day)
-                        if str(rowdate).strip("'\"") != str(
-                            other[self.fromatt]
-                        ).strip("'\""):
+                        if str(rowdate).strip("'\"") != str(other[self.fromatt]).strip(
+                            "'\""
+                        ):
                             addnewversion = True
             # Handling of "normal" attributes:
             else:
@@ -1384,9 +1384,7 @@ class SlowlyChangingDimension(Dimension):
             # There is an existing version. Check if the attributes are
             # identical
             other = self.getbykey(keyval)  # the full existing version
-            addnewversion, type1updates = self._compare_version(
-                row, other, namemapping
-            )
+            addnewversion, type1updates = self._compare_version(row, other, namemapping)
 
             if len(type1updates) > 0:
                 # Some type 1 updates were found
@@ -3288,35 +3286,21 @@ class BulkSlowlyChangingDimension(_BaseBulkloadable, SlowlyChangingDimension):
         targetconnection=None,
     ):
         if versionatt is None:
-            raise ValueError(
-                "BulkSlowlyChangingDimension requires versionatt"
-            )
+            raise ValueError("BulkSlowlyChangingDimension requires versionatt")
         if fromatt is None:
-            raise ValueError(
-                "BulkSlowlyChangingDimension requires fromatt"
-            )
+            raise ValueError("BulkSlowlyChangingDimension requires fromatt")
         if toatt is None:
-            raise ValueError(
-                "BulkSlowlyChangingDimension requires toatt"
-            )
+            raise ValueError("BulkSlowlyChangingDimension requires toatt")
 
-        type1names = [
-            att if type(att) is str else att[0]
-            for att in type1atts
-        ]
-        effective_lookupatts = (
-            list(lookupatts) if len(lookupatts) else list(attributes)
-        )
+        type1names = [att if type(att) is str else att[0] for att in type1atts]
+        effective_lookupatts = list(lookupatts) if len(lookupatts) else list(attributes)
         for att in type1names:
             if att not in attributes:
-                raise ValueError(
-                    f"{att} not present in attributes"
-                )
+                raise ValueError(f"{att} not present in attributes")
         overlap = set(type1names) & set(effective_lookupatts)
         if overlap:
             raise ValueError(
-                ", ".join(sorted(overlap))
-                + " in both type1atts and lookupatts"
+                ", ".join(sorted(overlap)) + " in both type1atts and lookupatts"
             )
 
         if self._require_full_cache:
@@ -3400,8 +3384,7 @@ class BulkSlowlyChangingDimension(_BaseBulkloadable, SlowlyChangingDimension):
         self._type1_updates = {}
         # Keys that were present in the database when the load started.
         self._db_current = {
-            self.keycache[lookupvalues]
-            for lookupvalues in self.keycache
+            self.keycache[lookupvalues] for lookupvalues in self.keycache
         }
         # Closings that need a custom tofinder after the inserts are flushed.
         self._custom_closings = []
@@ -3415,10 +3398,7 @@ class BulkSlowlyChangingDimension(_BaseBulkloadable, SlowlyChangingDimension):
         return namemapping.get(name) or name
 
     def _normalize(self, row, namemapping):
-        return {
-            att: row[self._mapped(att, namemapping)]
-            for att in self.all
-        }
+        return {att: row[self._mapped(att, namemapping)] for att in self.all}
 
     def _set_from(self, row, namemapping, force=False):
         if self.fromatt is None:
@@ -3461,13 +3441,8 @@ class BulkSlowlyChangingDimension(_BaseBulkloadable, SlowlyChangingDimension):
     ):
         """Load a temporary file with pygrametl's DB-API executemany."""
         columns = ", ".join(self.quotelist(atts))
-        placeholders = ", ".join(
-            f"%({att})s" for att in atts
-        )
-        sql = (
-            f"INSERT INTO {self.quote(name)} ({columns}) "
-            f"VALUES ({placeholders})"
-        )
+        placeholders = ", ".join(f"%({att})s" for att in atts)
+        sql = f"INSERT INTO {self.quote(name)} ({columns}) VALUES ({placeholders})"
         batch = []
 
         def flush():
@@ -3480,14 +3455,12 @@ class BulkSlowlyChangingDimension(_BaseBulkloadable, SlowlyChangingDimension):
             if isinstance(line, bytes):
                 line = line.decode(self.encoding)
             values = line.rstrip(rowsep).split(fieldsep)
-            batch.append({
-                att: (
-                    None
-                    if nullval is not None and value == nullval
-                    else value
-                )
-                for att, value in zip(atts, values)
-            })
+            batch.append(
+                {
+                    att: (None if nullval is not None and value == nullval else value)
+                    for att, value in zip(atts, values)
+                }
+            )
             if len(batch) >= self._default_bulk_batchsize:
                 flush()
 
@@ -3510,9 +3483,7 @@ class BulkSlowlyChangingDimension(_BaseBulkloadable, SlowlyChangingDimension):
             if not self.type1attsupdateall[att]
         }
         allversions = {
-            att: value
-            for att, value in updates.items()
-            if self.type1attsupdateall[att]
+            att: value for att, value in updates.items() if self.type1attsupdateall[att]
         }
 
         currentkey = other[self.key]
@@ -3539,17 +3510,11 @@ class BulkSlowlyChangingDimension(_BaseBulkloadable, SlowlyChangingDimension):
         self._flush()
 
         self.targetconnection.execute(self.keylookupsql, other)
-        keys = [
-            entry[0]
-            for entry in self.targetconnection.fetchalltuples()
-        ]
+        keys = [entry[0] for entry in self.targetconnection.fetchalltuples()]
         if not keys:
             return
 
-        valueparts = ", ".join(
-            f"{self.quote(att)} = %({att})s"
-            for att in updates
-        )
+        valueparts = ", ".join(f"{self.quote(att)} = %({att})s" for att in updates)
         keyparts = ", ".join(str(keyvalue) for keyvalue in keys)
         sql = (
             f"UPDATE {self.name} SET {valueparts} "
@@ -3568,14 +3533,11 @@ class BulkSlowlyChangingDimension(_BaseBulkloadable, SlowlyChangingDimension):
         groups = {}
         for keyvalue, updates in self._type1_updates.items():
             signature = tuple(sorted(updates))
-            groups.setdefault(signature, []).append(
-                (keyvalue, updates)
-            )
+            groups.setdefault(signature, []).append((keyvalue, updates))
 
         for signature, entries in groups.items():
             valueparts = ", ".join(
-                f"{self.quote(att)} = %({att})s"
-                for att in signature
+                f"{self.quote(att)} = %({att})s" for att in signature
             )
             sql = (
                 f"UPDATE {self.name} SET {valueparts} "
@@ -3593,13 +3555,9 @@ class BulkSlowlyChangingDimension(_BaseBulkloadable, SlowlyChangingDimension):
 
     def _cache_current(self, normalized):
         keyvalue = normalized[self.key]
-        lookupvalues = tuple(
-            normalized[att] for att in self.lookupatts
-        )
+        lookupvalues = tuple(normalized[att] for att in self.lookupatts)
         self.keycache[lookupvalues] = keyvalue
-        self.rowcache[keyvalue] = tuple(
-            normalized[att] for att in self.all
-        )
+        self.rowcache[keyvalue] = tuple(normalized[att] for att in self.all)
         self._pending[keyvalue] = normalized
         self._maybe_flush()
 
@@ -3645,10 +3603,12 @@ class BulkSlowlyChangingDimension(_BaseBulkloadable, SlowlyChangingDimension):
                     newrow,
                     namemapping,
                 )
-                parameters.append({
-                    self.key: keyvalue,
-                    self.toatt: validto,
-                })
+                parameters.append(
+                    {
+                        self.key: keyvalue,
+                        self.toatt: validto,
+                    }
+                )
             self.targetconnection.executemany(
                 self.updatetodatesql,
                 parameters,
@@ -3798,9 +3758,7 @@ class BulkSlowlyChangingDimension(_BaseBulkloadable, SlowlyChangingDimension):
         )
 
     def update(self, row, namemapping={}):
-        raise NotImplementedError(
-            "BulkSlowlyChangingDimension does not support update"
-        )
+        raise NotImplementedError("BulkSlowlyChangingDimension does not support update")
 
     def getbyvals(self, values, namemapping={}):
         """Return matching rows after flushing buffered versions."""
@@ -3811,9 +3769,7 @@ class BulkSlowlyChangingDimension(_BaseBulkloadable, SlowlyChangingDimension):
         """Close the current version after flushing buffered versions."""
         keyvalue = self.lookup(row, namemapping)
         if keyvalue is None:
-            raise RuntimeError(
-                "Member does not exist and cannot be closed"
-            )
+            raise RuntimeError("Member does not exist and cannot be closed")
 
         existing = self.getbykey(keyvalue)
         if existing[self.toatt] != self.maxto:
